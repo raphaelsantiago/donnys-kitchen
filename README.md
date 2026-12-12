@@ -78,3 +78,14 @@ Deploy the application with `OrderMode=manual`. In **Owner → Contact**, enter 
 4. Book Porter outside the website. Paste the HTTPS Porter tracking link into the paid delivery order before marking it dispatched. The customer can find the link using the full order reference.
 
 Use the `DonnysKitchen-Operations` CloudWatch dashboard and the stream failure queue for operational checks. The first release uses manual payment and delivery coordination.
+
+## Staff sign-in branding
+
+The Cognito-hosted sign-in and password recovery pages use the storefront palette and wordmark. The source assets are in `infra/branding/`. Apply both together to the application's existing Cognito client. Get `PoolId` and `ClientId` from the `DonnysKitchenApplication` stack outputs.
+
+```sh
+aws cognito-idp set-ui-customization --region ap-south-1 \
+  --user-pool-id "$staff_pool" --client-id "$staff_client" \
+  --css file://infra/branding/staff-sign-in.css \
+  --image-file fileb://infra/branding/staff-wordmark.png
+```
