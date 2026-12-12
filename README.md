@@ -34,4 +34,27 @@ npm run synth
 
 CI runs the same checks. Synthesis writes CloudFormation templates to `cdk.out/` and requires no AWS credentials.
 
+## AWS-hosted demo
+
+The hosted build runs the same fictional workflows in each browser tab. Reloading the page resets demo data. Use the view links in the same tab to follow an order through all three views. The hosted build sends no demo orders or enquiries to AWS.
+
+The separate `DonnysKitchenHosting` stack contains a private S3 bucket and a public HTTPS CloudFront distribution. Use authorized AWS credentials for the target account and run the following from the repo root.
+
+```sh
+npm run build -- --mode aws-demo
+npm run synth
+aws cloudformation deploy --region ap-south-1 --stack-name DonnysKitchenHosting \
+  --template-file cdk.out/DonnysKitchenHosting.template.json --no-fail-on-empty-changeset
+bucket=$(aws cloudformation describe-stacks --region ap-south-1 --stack-name DonnysKitchenHosting \
+  --query "Stacks[0].Outputs[?OutputKey=='BucketName'].OutputValue | [0]" --output text)
+aws s3 sync apps/web/dist/assets "s3://$bucket/assets/" --region ap-south-1 \
+  --cache-control 'public,max-age=31536000,immutable'
+aws s3 cp apps/web/dist/index.html "s3://$bucket/index.html" --region ap-south-1 \
+  --cache-control 'no-cache'
+```
+
+The stack's `DemoUrl` output is the CloudFront URL. To attach a custom domain, include `--parameter-overrides DomainName=example.com HostedZoneId=ZONE_ID CertificateArn=CERT_ARN` on the deploy command. Use the public Route 53 hosted zone for the domain and an issued ACM certificate from `us-east-1`. The stack creates the domain's A and AAAA aliases and reports the address as `CustomDomainUrl`. Keep the certificate validation CNAME in DNS so ACM can renew it.
+
+The separate `DonnysKitchenFoundation` stack contains the backend foundation for a later release.
+
 See the [ADR register](docs/adr/README.md) for design decisions and the scope of later releases. AWS deployment and live UPI activation each require explicit approval.

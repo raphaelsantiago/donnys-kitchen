@@ -1,6 +1,6 @@
 import { StrictMode, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api } from './api.js'
+import { api, hostedDemo } from './api.js'
 import type { Demo } from './api.js'
 import { Storefront } from './storefront.js'
 import { Kitchen, Owner } from './operations.js'
@@ -38,7 +38,7 @@ function App() {
 
   return <>
     <div className="review">
-      <span>Local demo · Orders and payments are simulated</span>
+      <span>{hostedDemo ? 'Hosted demo · Use sample details. Refreshing resets this demo.' : 'Local demo · Orders and payments are simulated'}</span>
       <nav aria-label="Demo views">{views.map(item => <a key={item} href={paths[item]}
         aria-current={view === item ? 'page' : undefined} onClick={event => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return

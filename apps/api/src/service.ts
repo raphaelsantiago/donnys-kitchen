@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { menu, nextStatus, priceOrder } from '@donnys/domain'
 import type { Enquiry, Order } from '@donnys/domain'
 
@@ -56,7 +55,7 @@ export function createDemoApi() {
         }
         const order: Order = {
           ...priceOrder(catalogue, cart as Record<string, number>),
-          fulfilment, id: 'DK-' + randomUUID(), status: 'Confirmed', payment: 'Simulated',
+          fulfilment, id: 'DK-' + crypto.randomUUID(), status: 'Confirmed', payment: 'Simulated',
         }
         orders.set(order.id, order)
         requests.set(key, { fingerprint, order })
@@ -71,7 +70,7 @@ export function createDemoApi() {
         if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Choose an event date.')
         const parsedDate = new Date(date)
         if (Number.isNaN(parsedDate.valueOf()) || parsedDate.toISOString().slice(0, 10) !== date) throw new Error('Choose a valid event date.')
-        const enquiry: Enquiry = { id: randomUUID(), kind, occasion: occasion.trim(), guests, date }
+        const enquiry: Enquiry = { id: crypto.randomUUID(), kind, occasion: occasion.trim(), guests, date }
         enquiries.unshift(enquiry)
         return Response.json(enquiry, { status: 201 })
       }
