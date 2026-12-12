@@ -1,8 +1,9 @@
-import { menu, nextStatus, priceOrder } from '@donnys/domain'
-import type { Enquiry, MenuItem, Order } from '@donnys/domain'
+import { nextStatus, priceOrder } from '@donnys/domain'
+import type { Enquiry, Order } from '@donnys/domain'
 import { canUseStaffView, staffRole } from '@donnys/domain/access'
 import { acceptQuote, audit, changeCommerce, getQuote, ownerCommerce, publicOptions, restaurantContact } from './commerce.js'
 import type { DeliveryZone } from '@donnys/domain/commerce'
+import { catalogue, menuPhoto, saveMenuItem } from './menu-management.js'
 import type { Store } from './store.js'
 
 type Claims = Record<string, unknown>
@@ -13,11 +14,6 @@ const json = (value: unknown, status = 200) => Response.json(value, {
 const problem = (message: string, status: number) => json({ error: message }, status)
 
 export function createApplication(store: Store, { manualOrders = false } = {}) {
-  async function catalogue() {
-    const overrides = new Map((await store.list<MenuItem>('menu')).map(item => [item.id, item]))
-    return menu.map(item => overrides.get(item.id) ?? item)
-  }
-
   return async (request: Request, claims?: Claims): Promise<Response> => {
     const path = new URL(request.url).pathname
     const { method } = request
@@ -38,13 +34,21 @@ export function createApplication(store: Store, { manualOrders = false } = {}) {
         const quote = await getQuote(store, path.slice('/api/quotes/'.length))
         return quote ? json(quote.value) : problem('Quote not found.', 404)
       }
-      if (path === '/api/menu') return json((await catalogue()).filter(item => item.available))
+      if (path.startsWith('/api/menu-images/')) {
+        const [id, version, extra] = path.slice('/api/menu-images/'.length).split('/')
+        if (id && version && extra === undefined) {
+          const photo = await menuPhoto(store, id, version)
+          if (photo) return photo
+        }
+        return problem('Menu photo not found.', 404)
+      }
+      if (path === '/api/menu') return json((await catalogue(store)).filter(item => item.available))
       if (path === '/api/staff/session') {
         return role ? json({ role }) : problem('A staff account is required.', claims ? 403 : 401)
       }
       if (path === '/api/staff/owner') {
         const [items, orders, enquiries, commerce] = await Promise.all([
-          catalogue(), store.list<Order>('order'), store.list<Enquiry>('enquiry'), ownerCommerce(store),
+          catalogue(store), store.list<Order>('order'), store.list<Enquiry>('enquiry'), ownerCommerce(store),
         ])
         return json({ catalogue: items, orders: newest(orders), enquiries: newest(enquiries), commerce })
       }
@@ -94,7 +98,7 @@ export function createApplication(store: Store, { manualOrders = false } = {}) {
       if (!cart || typeof cart !== 'object' || Array.isArray(cart)) return problem('Invalid bag.', 400)
       if (fulfilment !== 'Pickup' && fulfilment !== 'Delivery') return problem('Choose a fulfilment method.', 400)
       const entries = Object.entries(cart).sort(([a], [b]) => a.localeCompare(b))
-      if (entries.length > menu.length) return problem('Invalid bag.', 400)
+      if (entries.length > 100) return problem('Invalid bag.', 400)
       const fingerprint = JSON.stringify([fulfilment, fulfilment === 'Delivery' ? zoneId : null, entries])
       const lookup = { kind: 'checkout', id: key }
       const replay = async () => {
@@ -105,7 +109,7 @@ export function createApplication(store: Store, { manualOrders = false } = {}) {
       const existing = await replay()
       if (existing) return existing
       if (manualOrders && !(await restaurantContact(store))?.acceptOrders) return problem('The restaurant is not accepting online orders.', 503)
-      const items = await catalogue()
+      const items = await catalogue(store)
       let priced
       try {
         priced = priceOrder(items, cart as Record<string, number>)
@@ -213,19 +217,12 @@ export function createApplication(store: Store, { manualOrders = false } = {}) {
       return saved ? json({ id, status }) : problem('The order has changed. Refresh the queue.', 409)
     }
 
-    if (method === 'PATCH' && path.startsWith('/api/staff/owner/menu/')) {
-      const id = path.slice('/api/staff/owner/menu/'.length)
-      const base = menu.find(item => item.id === id)
-      if (!base) return problem('Menu item not found.', 404)
-      const { available, price } = data
-      if (typeof available !== 'boolean' || typeof price !== 'number' || !Number.isSafeInteger(price) || price < 1 || price > 10000000) {
-        return problem('Set availability and a price from ₹0.01 to ₹1,00,000.', 400)
-      }
-      const key = { kind: 'menu', id }
-      const current = await store.get<MenuItem>(key)
-      const item = { ...base, ...current?.value, available, price }
-      const saved = await store.write([{ ...key, value: item, revision: current?.revision }, audit(actor, 'menu:updated', id)])
-      return saved ? json(item) : problem('The menu changed. Refresh and try again.', 409)
+    if ((method === 'POST' && path === '/api/staff/owner/menu') ||
+      (method === 'PATCH' && path.startsWith('/api/staff/owner/menu/'))) {
+      const id = method === 'POST' ? data.id : path.slice('/api/staff/owner/menu/'.length)
+      if (typeof id !== 'string') return problem('Invalid menu item reference.', 400)
+      const saved = await saveMenuItem(store, actor, id, data, method === 'POST')
+      return json(saved.value, saved.status)
     }
     return problem('Route not found.', 404)
   }

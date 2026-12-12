@@ -158,3 +158,30 @@ test('restaurant-arranged delivery keeps UPI pending until staff quote the deliv
   assert.equal((await update({ action: 'delivery-fee', fee: 100 })).status, 409)
   assert.equal((await update({ action: 'confirm-upi', amount: 29000 })).status, 200)
 })
+
+test('admins can add and rename dishes with a photo while order lines retain the original name', async () => {
+  const api = createApplication(memoryStore())
+  const id = crypto.randomUUID()
+  const photo = Buffer.from('524946460c000000574542505650382000000000', 'hex').toString('base64')
+  const item = { id, name: 'Coconut rice', category: 'Vegetarian', price: 16000, available: true, photo }
+  assert.equal((await api(request('/staff/owner/menu', 'POST', item), chef)).status, 403)
+  assert.equal((await api(request('/staff/owner/menu', 'POST', { ...item, photo: 'SGVsbG8=' }), admin)).status, 400)
+  const created = await api(request('/staff/owner/menu', 'POST', item), admin)
+  assert.equal(created.status, 201)
+  const saved = await created.json()
+  const image = await api(request('/menu-images/' + id + '/' + saved.photoVersion))
+  assert.equal(image.headers.get('content-type'), 'image/webp')
+  assert.equal(Buffer.from(await image.arrayBuffer()).toString('base64'), photo)
+  const order = await (await api(request('/orders', 'POST', { cart: { [id]: 1 }, fulfilment: 'Pickup' }))).json()
+  assert.equal(order.total, 16000)
+  const updated = await api(request('/staff/owner/menu/' + id, 'PATCH', {
+    name: 'Coconut rice bowl', price: 16500, available: true,
+  }), admin)
+  assert.equal(updated.status, 200)
+  assert.equal((await updated.json()).photoVersion, saved.photoVersion)
+  const menu = await (await api(request('/menu'))).json()
+  assert.equal(menu.find((entry: { id: string }) => entry.id === id).name, 'Coconut rice bowl')
+  const receipt = await (await api(request('/orders/' + order.id))).json()
+  assert.equal(receipt.lines[0].name, 'Coconut rice')
+  assert.equal(receipt.total, 16000)
+})

@@ -8,6 +8,7 @@ export type MenuItem = {
   portion: string
   description: string
   image: string
+  photoVersion?: string
   available: boolean
 }
 

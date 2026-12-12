@@ -4,19 +4,12 @@ import { categories, money, priceOrder, statuses } from '@donnys/domain'
 import type { Enquiry, Fulfilment, Order } from '@donnys/domain'
 import type { PublicOptions, Quote, RestaurantContact } from '@donnys/domain/commerce'
 import { api, awsApplication } from './api.js'
+import { MenuPhoto } from './menu-photo.js'
 import type { Demo } from './api.js'
 
 const pages = ['Home', 'Menu', 'Catering', 'Festive', 'Corporate', 'Track order'] as const
 type Page = typeof pages[number] | 'Bag'
 type Props = { data: Demo; options?: PublicOptions; refresh: () => Promise<void> }
-
-function Photo({ image, label, featured = false }: { image: string; label: string; featured?: boolean }) {
-  return <div className="photo">
-    <img alt={label} loading={featured ? 'eager' : 'lazy'} width={featured ? 1100 : 640} height={featured ? 750 : 460}
-      src={'https://images.unsplash.com/photo-' + image + '?auto=format&fit=crop&w=' + (featured ? 1100 : 640) + '&q=82'}
-      onError={event => { event.currentTarget.hidden = true }} />
-  </div>
-}
 
 function EnquiryForm({ kind, refresh }: { kind: Enquiry['kind']; refresh: Props['refresh'] }) {
   const [message, setMessage] = useState('')
@@ -241,7 +234,7 @@ export function Storefront({ data, options, refresh }: Props) {
           <div className="actions"><button onClick={() => go('Menu')}>Explore the menu</button>
             <button className="secondary" onClick={() => go('Catering')}>Plan catering</button></div>
         </div>
-        <Photo image="1543353071-087092ec393a" label="A table set with dishes to share" featured />
+        <MenuPhoto image="1543353071-087092ec393a" label="A table set with dishes to share" featured />
       </section>}
       <section className="wrap">
         <div className="row section-head">
@@ -252,11 +245,11 @@ export function Storefront({ data, options, refresh }: Props) {
           <button key={category} className={filter === category ? '' : 'secondary'} aria-pressed={filter === category}
             onClick={() => setFilter(category)}>{category}</button>)}</div>}
         <div className="grid">{visible.map(item => <article className="tile" key={item.id}>
-          <Photo image={item.image} label={item.name + ' illustration'} />
+          <MenuPhoto image={item.image} item={item} label={item.name} />
           <div className="tile-copy">
             <span className="tag">{item.category}</span>
             <h3>{item.name}</h3>
-            <p>{item.description} {item.portion}.</p>
+            <p>{item.description}{item.portion && ' ' + item.portion + '.'}</p>
             <div className="row"><strong>{money(item.price)}</strong>
               <button disabled={busy || cart[item.id] === 99} aria-label={'Add ' + item.name}
                 onClick={() => changeQuantity(item.id, 1)}>Add{cart[item.id] ? ' · ' + cart[item.id] : ''}</button></div>

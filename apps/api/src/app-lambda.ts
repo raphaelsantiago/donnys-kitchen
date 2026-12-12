@@ -20,13 +20,20 @@ export async function handler(event: Event) {
     const headers = new Headers()
     for (const [name, value] of Object.entries(event.headers)) if (value !== undefined) headers.set(name, value)
     const body = event.body && event.isBase64Encoded ? Buffer.from(event.body, 'base64') : event.body
-    if (body && Buffer.byteLength(body) > 16384) {
+    const menuWrite = event.rawPath === '/api/staff/owner/menu' ||
+      event.rawPath.startsWith('/api/staff/owner/menu/')
+    if (body && Buffer.byteLength(body) > (menuWrite ? 280_000 : 16_384)) {
       return { statusCode: 413, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'Request is too large.' }) }
     }
     const response = await api(new Request('https://api.internal' + event.rawPath + (event.rawQueryString ? '?' + event.rawQueryString : ''), {
       method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body,
     }), event.requestContext.authorizer?.jwt?.claims)
-    return { statusCode: response.status, headers: Object.fromEntries(response.headers), body: await response.text() }
+    const responseHeaders = Object.fromEntries(response.headers)
+    if (responseHeaders['content-type'] === 'image/webp') {
+      return { statusCode: response.status, headers: responseHeaders, isBase64Encoded: true,
+        body: Buffer.from(await response.arrayBuffer()).toString('base64') }
+    }
+    return { statusCode: response.status, headers: responseHeaders, body: await response.text() }
   } catch (error) {
     console.error('Application request failed', error instanceof Error ? error.name : 'UnknownError')
     return {

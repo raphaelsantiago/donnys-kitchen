@@ -95,6 +95,7 @@ export class ApplicationStack extends Stack {
     const auth = new HttpJwtAuthorizer('StaffTokens', staff.userPoolProviderUrl, { jwtAudience: [appClient.userPoolClientId] })
     const publicRoutes = [
       [HttpMethod.GET, '/api/health'], [HttpMethod.GET, '/api/menu'],
+      [HttpMethod.GET, '/api/menu-images/{id}/{version}'],
       [HttpMethod.POST, '/api/orders'], [HttpMethod.GET, '/api/orders/{id}'],
       [HttpMethod.POST, '/api/enquiries'], [HttpMethod.GET, '/api/options'],
       [HttpMethod.GET, '/api/quotes/{id}'], [HttpMethod.POST, '/api/quotes/{id}'],
@@ -102,6 +103,7 @@ export class ApplicationStack extends Stack {
     const staffRoutes = [
       [HttpMethod.GET, '/api/staff/session'], [HttpMethod.GET, '/api/staff/owner'],
       [HttpMethod.GET, '/api/staff/kitchen'], [HttpMethod.PATCH, '/api/staff/owner/menu/{id}'],
+      [HttpMethod.POST, '/api/staff/owner/menu'],
       [HttpMethod.PATCH, '/api/staff/kitchen/orders/{id}'],
       [HttpMethod.PATCH, '/api/staff/owner/orders/{id}'],
       [HttpMethod.PATCH, '/api/staff/owner/commerce/{kind}/{id}'],

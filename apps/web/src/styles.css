@@ -117,3 +117,15 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 }
 
 footer a { color: inherit; }
+
+.menu-editor .photo { aspect-ratio: 2; border-radius: 7px; }
+.menu-editor textarea {
+  width: 100%;
+  padding: .55rem;
+  font: inherit;
+  border: 1px solid #a7a091;
+  border-radius: 6px;
+  background: white;
+  color: var(--ink);
+  resize: vertical;
+}
