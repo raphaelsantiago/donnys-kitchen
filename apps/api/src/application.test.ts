@@ -95,3 +95,66 @@ test('delivery pricing, scheduled campaigns, quotes and refunds enforce business
   assert.equal((await change('reconciliation', order.id, { state: 'Refund requested', note: 'Sample' })).status, 200)
   assert.equal((await change('reconciliation', order.id, { state: 'Sample refund recorded', note: 'Sample' })).status, 200)
 })
+
+test('manual UPI blocks kitchen work until Admin confirms exact payment and publishes an HTTPS Porter link', async () => {
+  const api = createApplication(memoryStore(), { manualOrders: true })
+  const orderInput = { cart: { paneer: 1 }, fulfilment: 'Delivery', zoneId: 'central', expectedTotal: 30000 }
+  assert.equal((await api(request('/orders', 'POST', orderInput))).status, 503)
+  const options = () => api(request('/options'))
+  assert.equal((await (await options()).json()).orderingMode, 'closed')
+  assert.equal((await api(request('/staff/owner/commerce/restaurant/contact', 'PATCH', {
+    whatsapp: '+919999999999', phone: '+918888888888', contactName: 'Example', acceptOrders: true,
+  }), chef)).status, 403)
+  assert.equal((await api(request('/staff/owner/commerce/restaurant/contact', 'PATCH', {
+    whatsapp: '+919999999999', phone: '+918888888888', contactName: 'Example', acceptOrders: true,
+  }), admin)).status, 200)
+  assert.equal((await (await options()).json()).orderingMode, 'manual')
+  await api(request('/staff/owner/commerce/zone/central', 'PATCH', { name: 'Central', fee: 6000, enabled: true }), admin)
+  assert.equal((await api(request('/orders', 'POST', { ...orderInput, expectedTotal: 1 }))).status, 409)
+  const response = await api(request('/orders', 'POST', orderInput))
+  assert.equal(response.status, 201)
+  const order = await response.json()
+  assert.equal(order.payment, 'Awaiting UPI')
+  const queue = async () => (await (await api(request('/staff/kitchen'), chef)).json()).orders
+  assert.equal((await queue()).length, 0)
+  const owner = (body: object, actor: typeof admin | typeof chef = admin) =>
+    api(request('/staff/owner/orders/' + order.id, 'PATCH', body), actor)
+  const advance = (status: string) =>
+    api(request('/staff/kitchen/orders/' + order.id, 'PATCH', { status }), chef)
+  assert.equal((await advance('Preparing')).status, 409)
+  assert.equal((await owner({ action: 'confirm-upi', amount: 30000 }, chef)).status, 403)
+  assert.equal((await owner({ action: 'confirm-upi', amount: 24000 })).status, 400)
+  assert.equal((await owner({ action: 'porter-link', url: 'https://porter.in/track/demo' })).status, 409)
+  assert.equal((await owner({ action: 'confirm-upi', amount: 30000 })).status, 200)
+  assert.equal((await (await api(request('/orders', 'POST', orderInput))).json()).payment, 'UPI confirmed')
+  assert.equal((await queue()).length, 1)
+  assert.equal((await advance('Preparing')).status, 200)
+  assert.equal((await advance('Ready')).status, 200)
+  assert.equal((await advance('Completed')).status, 409)
+  for (const url of ['http://porter.in/track', 'https://porter.in.example.org/track', 'https://porter.in@elsewhere.com/track']) {
+    assert.equal((await owner({ action: 'porter-link', url })).status, 400)
+  }
+  const link = 'https://porter.in/track/demo'
+  assert.equal((await owner({ action: 'porter-link', url: link })).status, 200)
+  assert.equal((await advance('Completed')).status, 200)
+  assert.equal((await (await api(request('/orders/' + order.id))).json()).porterTrackingUrl, link)
+})
+
+
+test('restaurant-arranged delivery keeps UPI pending until staff quote the delivery fee', async () => {
+  const api = createApplication(memoryStore(), { manualOrders: true })
+  await api(request('/staff/owner/commerce/restaurant/contact', 'PATCH', {
+    whatsapp: '+919999999999', phone: '+918888888888', alternatePhone: '+917777777777',
+    alternateWhatsApp: true, acceptOrders: true,
+  }), admin)
+  const result = await api(request('/orders', 'POST', { cart: { paneer: 1 }, fulfilment: 'Delivery', expectedTotal: 24000 }))
+  assert.equal(result.status, 201)
+  const order = await result.json()
+  assert.equal(order.deliveryFeePending, true)
+  const update = (body: object) => api(request('/staff/owner/orders/' + order.id, 'PATCH', body), admin)
+  assert.equal((await update({ action: 'confirm-upi', amount: 24000 })).status, 409)
+  const priced = await (await update({ action: 'delivery-fee', fee: 5000 })).json()
+  assert.equal(priced.total, 29000)
+  assert.equal((await update({ action: 'delivery-fee', fee: 100 })).status, 409)
+  assert.equal((await update({ action: 'confirm-upi', amount: 29000 })).status, 200)
+})

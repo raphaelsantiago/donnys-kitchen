@@ -31,7 +31,9 @@ export type Order = {
   fulfilment: Fulfilment
   delivery?: { zoneId: string; name: string; fee: number }
   status: Status
-  payment: 'Simulated'
+  payment: 'Simulated' | 'Awaiting UPI' | 'UPI confirmed'
+  porterTrackingUrl?: string
+  deliveryFeePending?: boolean
   createdAt?: string
 }
 export type KitchenOrder = Pick<Order, 'id' | 'fulfilment' | 'status'> & { lines: Pick<Line, 'itemId' | 'name' | 'quantity'>[] }

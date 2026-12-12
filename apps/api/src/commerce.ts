@@ -1,4 +1,4 @@
-import type { AuditEvent, BillingDraft, Campaign, Commerce, DeliveryZone, PublicOptions, Quote, Reconciliation } from '@donnys/domain/commerce'
+import type { AuditEvent, BillingDraft, Campaign, Commerce, DeliveryZone, PublicOptions, Quote, Reconciliation, RestaurantContact } from '@donnys/domain/commerce'
 import type { Enquiry, Order } from '@donnys/domain'
 import type { Store, Write } from './store.js'
 
@@ -6,10 +6,18 @@ export function audit(actor: string, action: string, resource: string): Write {
   return { kind: 'audit', id: crypto.randomUUID(), value: { actor, action, resource, at: new Date().toISOString() } }
 }
 
-export async function publicOptions(store: Store): Promise<PublicOptions> {
-  const [zones, campaigns] = await Promise.all([store.list<DeliveryZone>('zone'), store.list<Campaign>('campaign')])
+export async function restaurantContact(store: Store) {
+  return (await store.get<RestaurantContact>({ kind: 'restaurant', id: 'contact' }))?.value
+}
+
+export async function publicOptions(store: Store, manualOrders: boolean): Promise<PublicOptions> {
+  const [zones, campaigns, restaurant] = await Promise.all([
+    store.list<DeliveryZone>('zone'), store.list<Campaign>('campaign'), restaurantContact(store),
+  ])
   const now = new Date().toISOString()
   return {
+    restaurant,
+    orderingMode: manualOrders ? (restaurant?.acceptOrders ? 'manual' : 'closed') : 'preview',
     zones: zones.filter(zone => zone.enabled),
     campaign: campaigns.filter(item => item.enabled && item.startsAt <= now && now < item.endsAt)
       .sort((a, b) => b.startsAt.localeCompare(a.startsAt))[0],
@@ -17,11 +25,11 @@ export async function publicOptions(store: Store): Promise<PublicOptions> {
 }
 
 export async function ownerCommerce(store: Store): Promise<Commerce> {
-  const [zones, campaigns, quotes, billing, reconciliation, history] = await Promise.all([
+  const [zones, campaigns, quotes, billing, reconciliation, history, restaurant] = await Promise.all([
     store.list<DeliveryZone>('zone'), store.list<Campaign>('campaign'), store.list<Quote>('quote'),
-    store.list<BillingDraft>('billing'), store.list<Reconciliation>('reconciliation'), store.list<AuditEvent>('audit'),
+    store.list<BillingDraft>('billing'), store.list<Reconciliation>('reconciliation'), store.list<AuditEvent>('audit'), restaurantContact(store),
   ])
-  return { zones, campaigns, quotes, billing, reconciliation, audit: history.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100) }
+  return { zones, campaigns, quotes, billing, reconciliation, restaurant, audit: history.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100) }
 }
 
 type Change = { value: unknown; status: number }
@@ -56,9 +64,31 @@ export async function acceptQuote(store: Store, id: string): Promise<Change> {
 export async function changeCommerce(store: Store, actor: string, kind: string, id: string, input: Record<string, unknown>): Promise<Change> {
   if (!/^[a-zA-Z0-9-]{1,64}$/.test(id)) return reject('Invalid record reference.')
   const key = { kind, id }
-  const old = await store.get<DeliveryZone | Campaign | Quote | BillingDraft | Reconciliation>(key)
-  let value: DeliveryZone | Campaign | Quote | BillingDraft | Reconciliation
+  const old = await store.get<DeliveryZone | Campaign | Quote | BillingDraft | Reconciliation | RestaurantContact>(key)
+  let value: DeliveryZone | Campaign | Quote | BillingDraft | Reconciliation | RestaurantContact
   switch (kind) {
+    case 'restaurant': {
+      if (id !== 'contact') return reject('Route not found.', 404)
+      const { whatsapp, phone, alternatePhone, alternateWhatsApp, contactName, email, address, acceptOrders } = input
+      const validNumber = (value: unknown): value is string => typeof value === 'string' && /^\+[1-9]\d{7,14}$/.test(value)
+      if (!validNumber(whatsapp) || !validNumber(phone) || typeof acceptOrders !== 'boolean' ||
+        (alternatePhone !== undefined && alternatePhone !== '' && !validNumber(alternatePhone)) ||
+        (alternateWhatsApp === true && !validNumber(alternatePhone)) ||
+        (alternateWhatsApp !== undefined && typeof alternateWhatsApp !== 'boolean') ||
+        (contactName !== undefined && (typeof contactName !== 'string' || contactName.length > 80)) ||
+        (email !== undefined && email !== '' && (typeof email !== 'string' || email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) ||
+        (address !== undefined && (typeof address !== 'string' || address.length > 240))) {
+        return reject('Enter public WhatsApp and phone numbers with country codes, and valid optional contact details.')
+      }
+      value = {
+        whatsapp, phone, alternatePhone: typeof alternatePhone === 'string' ? alternatePhone || undefined : undefined,
+        alternateWhatsApp: alternateWhatsApp === true,
+        contactName: typeof contactName === 'string' ? contactName.trim() || undefined : undefined,
+        email: typeof email === 'string' ? email.trim() || undefined : undefined,
+        address: typeof address === 'string' ? address.trim() || undefined : undefined, acceptOrders,
+      }
+      break
+    }
     case 'zone': {
       const { name, fee, enabled } = input
       if (!isText(name, 80) || !isMoney(fee) || typeof enabled !== 'boolean') return reject('Enter a zone name, fee and availability.')

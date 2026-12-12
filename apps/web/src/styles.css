@@ -115,3 +115,5 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
   body .printable-draft { position: absolute; inset: 0; border: 0; }
   body .printable-draft button { display: none; }
 }
+
+footer a { color: inherit; }

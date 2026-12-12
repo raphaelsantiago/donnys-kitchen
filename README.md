@@ -67,3 +67,14 @@ The AWS application build uses Cognito and the persistent API. Customer View is 
 The `DonnysKitchenApplicationAssets` stack holds private Lambda packages. After synthesis, read the `ApplicationHandler/Code` entry from `cdk.out/DonnysKitchenApplication.assets.json`, zip the contents of its asset directory, and upload the zip to the private asset bucket using a versioned key. Deploy the `DonnysKitchenApplication` template using `CAPABILITY_IAM` with that `AssetBucket` and `AssetKey` and the intended `WebsiteOrigin`. Build the UI with `npm run build -- --mode aws-app`. Upload its versioned assets, then `staff-config.json` with the application's `ApiUrl`, `AuthUrl` and `ClientId` outputs under `apiUrl`, `authUrl` and `clientId`. Upload `index.html` last.
 
 The AWS application is a persistent preview. Use fictional details. Payments, refunds, deposits, and billing previews do not move money or produce statutory documents. The ADRs record the remaining launch prerequisites.
+
+## First production release
+
+Deploy the application with `OrderMode=manual`. In **Owner → Contact**, enter the approved public restaurant contact details and turn on **Accept orders for manual UPI payment**. With this switch off, the public can browse and track existing orders without placing new ones.
+
+1. A customer places an order and uses the displayed WhatsApp or phone contact to ask for UPI details.
+2. If a delivery fee needs to be agreed individually, enter it in Owner View before asking the customer to pay.
+3. After verifying receipt in the restaurant's payment account, confirm the exact amount received in Owner View. This releases the order to Kitchen View.
+4. Book Porter outside the website. Paste the HTTPS Porter tracking link into the paid delivery order before marking it dispatched. The customer can find the link using the full order reference.
+
+Use the `DonnysKitchen-Operations` CloudWatch dashboard and the stream failure queue for operational checks. The first release uses manual payment and delivery coordination.

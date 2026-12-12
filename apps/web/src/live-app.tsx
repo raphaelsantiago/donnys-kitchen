@@ -78,7 +78,8 @@ export function LiveApp() {
 
   return <>
     <div className="review">
-      <span>Preview · Use sample details. Orders and payments are simulated.</span>
+      <span>{options?.orderingMode === 'preview' ? 'Preview · Orders and payments are simulated.' :
+        options?.orderingMode === 'closed' ? 'Online ordering is currently closed.' : 'Donny’s Kitchen'}</span>
       <nav aria-label="Donny’s Kitchen views">
         {(Object.keys(paths) as View[]).filter(item => item === 'Customer' || canUseStaffView(role, item)).map(item =>
           <a key={item} href={paths[item]} aria-current={view === item ? 'page' : undefined} onClick={event => {

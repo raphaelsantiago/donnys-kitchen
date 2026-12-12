@@ -28,5 +28,16 @@ export type Commerce = {
   billing: BillingDraft[]
   reconciliation: Reconciliation[]
   audit: AuditEvent[]
+  restaurant?: RestaurantContact
 }
-export type PublicOptions = { zones: DeliveryZone[]; campaign?: Campaign }
+export type PublicOptions = { zones: DeliveryZone[]; campaign?: Campaign; restaurant?: RestaurantContact; orderingMode?: 'preview' | 'manual' | 'closed' }
+export type RestaurantContact = {
+  whatsapp: string
+  phone: string
+  alternatePhone?: string
+  alternateWhatsApp?: boolean
+  contactName?: string
+  email?: string
+  address?: string
+  acceptOrders: boolean
+}

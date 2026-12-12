@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { categories, money, priceOrder, statuses } from '@donnys/domain'
 import type { Enquiry, Fulfilment, Order } from '@donnys/domain'
-import type { PublicOptions, Quote } from '@donnys/domain/commerce'
+import type { PublicOptions, Quote, RestaurantContact } from '@donnys/domain/commerce'
 import { api, awsApplication } from './api.js'
 import type { Demo } from './api.js'
 
@@ -100,6 +100,29 @@ function EnquiryForm({ kind, refresh }: { kind: Enquiry['kind']; refresh: Props[
   </main>
 }
 
+function RestaurantDetails({ contact, order }: { contact: RestaurantContact; order?: Order }) {
+  const message = order
+    ? 'Hi Donny’s Kitchen, my order reference is ' + order.id + '. ' + (order.deliveryFeePending
+      ? 'Please confirm the delivery fee and send the UPI details.' : 'Please send the UPI payment details for ' + money(order.total) + '.')
+    : 'Hi Donny’s Kitchen, I would like to enquire about an order.'
+  return <section className="stack" aria-label="Restaurant contact details">
+    <h2>{order?.deliveryFeePending ? 'Confirm delivery cost' : order ? 'Pay via UPI' : 'Contact Donny’s Kitchen'}</h2>
+    {contact.contactName && <strong>{contact.contactName}</strong>}
+    {order && <p>{order.deliveryFeePending
+      ? 'Contact the restaurant with your order reference. Confirm the delivery fee before paying.'
+      : 'Ask the restaurant for its UPI payment details. Include your order reference and wait for the restaurant to confirm receipt.'}</p>}
+    <div className="actions">
+      <a href={'https://wa.me/' + contact.whatsapp.slice(1) + '?text=' + encodeURIComponent(message)}>WhatsApp {contact.whatsapp}</a>
+      {contact.alternateWhatsApp && contact.alternatePhone && contact.alternatePhone !== contact.whatsapp &&
+        <a href={'https://wa.me/' + contact.alternatePhone.slice(1) + '?text=' + encodeURIComponent(message)}>WhatsApp {contact.alternatePhone}</a>}
+      <a href={'tel:' + contact.phone}>Call {contact.phone}</a>
+      {contact.alternatePhone && contact.alternatePhone !== contact.phone && <a href={'tel:' + contact.alternatePhone}>Call {contact.alternatePhone}</a>}
+      {contact.email && <a href={'mailto:' + contact.email}>{contact.email}</a>}
+    </div>
+    {contact.address && <address>{contact.address}</address>}
+  </section>
+}
+
 export function Storefront({ data, options, refresh }: Props) {
   const [page, setPage] = useState<Page>('Home')
   const [filter, setFilter] = useState<string>('All')
@@ -109,12 +132,15 @@ export function Storefront({ data, options, refresh }: Props) {
   const [receipt, setReceipt] = useState<Order>()
   const [trackingId, setTrackingId] = useState(() => awsApplication ? sessionStorage.getItem('donnys-order') : null)
   const [trackingError, setTrackingError] = useState('')
+  const manual = options?.orderingMode === 'manual'
+  const closed = awsApplication && options?.orderingMode === 'closed'
+  const contact = options?.restaurant
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const requestKey = useRef<string | undefined>(undefined)
   const count = Object.values(cart).reduce((sum, quantity) => sum + quantity, 0)
   const zone = options?.zones.find(item => item.id === zoneId)
-  const requiresZone = awsApplication && fulfilment === 'Delivery'
+  const requiresZone = awsApplication && fulfilment === 'Delivery' && (!manual || !!options?.zones.length)
   const items = data.catalogue.filter(item => item.available)
   const visible = page === 'Home' ? items.slice(0, 3) : items.filter(item =>
     page === 'Festive' ? item.category === 'Festive' : filter === 'All' || item.category === filter)
@@ -168,7 +194,7 @@ export function Storefront({ data, options, refresh }: Props) {
   }
 
   async function checkout() {
-    if (busy || total === undefined || (requiresZone && !zone)) return
+    if (closed || busy || total === undefined || (requiresZone && !zone)) return
     requestKey.current ??= crypto.randomUUID()
     setBusy(true)
     setError('')
@@ -176,7 +202,7 @@ export function Storefront({ data, options, refresh }: Props) {
       const order = await api<Order>('/demo/orders', {
         method: 'POST',
         headers: { 'Idempotency-Key': requestKey.current },
-        body: JSON.stringify({ cart, fulfilment, zoneId: requiresZone ? zone?.id : undefined }),
+        body: JSON.stringify({ cart, fulfilment, expectedTotal: total, zoneId: requiresZone ? zone?.id : undefined }),
       })
       setReceipt(order)
       if (awsApplication) {
@@ -189,6 +215,7 @@ export function Storefront({ data, options, refresh }: Props) {
       await refresh()
     } catch (failure) {
       setError((failure as Error).message)
+      if (awsApplication) await refresh()
     } finally {
       setBusy(false)
     }
@@ -259,14 +286,14 @@ export function Storefront({ data, options, refresh }: Props) {
         <label>Fulfilment <select value={fulfilment} disabled={busy} onChange={event => {
           setFulfilment(event.target.value as Fulfilment)
           requestKey.current = undefined
-        }}><option>Pickup</option><option disabled={awsApplication && !options?.zones.length}>Delivery</option></select></label>
+        }}><option>Pickup</option><option disabled={awsApplication && !manual && !options?.zones.length}>Delivery</option></select></label>
         {requiresZone && <label>Delivery zone<select value={zoneId} disabled={busy} onChange={event => {
           setZoneId(event.target.value)
           requestKey.current = undefined
         }}><option value="">Choose a zone</option>{options?.zones.map(item => <option key={item.id} value={item.id}>{item.name} · {money(item.fee)}</option>)}</select></label>}
-        <p className="notice">{total === undefined ? 'Remove unavailable items to continue.' : 'Demo payment only. No money will be collected.'}</p>
+        <p className="notice">{manual && fulfilment === 'Delivery' && !requiresZone ? 'The restaurant will confirm the delivery fee on WhatsApp before payment.' : total === undefined ? 'Remove unavailable items to continue.' : closed ? 'Online ordering is currently closed.' : manual ? 'Place your order, then contact the restaurant for UPI payment details.' : 'Demo payment only. No money will be collected.'}</p>
         {total !== undefined && <div className="row"><strong>Total</strong><strong>{money(total)}</strong></div>}
-        <button disabled={busy || total === undefined || (requiresZone && !zone)} onClick={() => void checkout()}>Simulate payment</button>
+        <button disabled={closed || busy || total === undefined || (requiresZone && !zone)} onClick={() => void checkout()}>{manual ? 'Place order' : 'Simulate payment'}</button>
         {error && <p role="alert">{error}</p>}
       </>}
       <button className="secondary" onClick={() => go('Menu')}>Browse menu</button>
@@ -275,18 +302,32 @@ export function Storefront({ data, options, refresh }: Props) {
     {page === 'Track order' && <main className="wrap narrow stack">
       <h1>Track your order</h1>
       {trackingError && <p role="alert">{trackingError}</p>}
-      {!tracked ? <p>Your demo order will appear here after checkout.</p> : <article className="card stack">
-        <h2>Order {tracked.id.slice(0, 11)}</h2>
-        <p>{tracked.fulfilment} · Simulated payment</p>
-        <ol className="stages">{statuses.map(status => <li key={status} aria-current={tracked.status === status ? 'step' : undefined}>{status}</li>)}</ol>
+      {awsApplication && <form className="card stack" onSubmit={event => {
+        event.preventDefault()
+        const reference = String(new FormData(event.currentTarget).get('reference') ?? '').trim()
+        if (reference === trackingId) void refreshTracking()
+        else {
+          setReceipt(undefined)
+          setTrackingId(reference)
+          sessionStorage.setItem('donnys-order', reference)
+        }
+      }}>
+        <label>Order reference<input name="reference" maxLength={39} defaultValue={trackingId ?? ''} required /></label>
+        <button>Find order</button>
+      </form>}
+      {!tracked ? <p>Your order will appear here after checkout or when you enter its reference.</p> : <article className="card stack">
+        <h2 className="reference">Order {tracked.payment === 'Simulated' ? tracked.id.slice(0, 11) : tracked.id}</h2>
+        <p>{tracked.fulfilment} · {tracked.payment === 'Simulated' ? 'Simulated payment' : tracked.payment}</p>
+        {tracked.payment === 'Awaiting UPI' ? (contact && <RestaurantDetails contact={contact} order={tracked} />) : <ol className="stages">{statuses.map(status => <li key={status} aria-current={tracked.status === status ? 'step' : undefined}>{status}</li>)}</ol>}
         {tracked.lines.map(line => <div className="row" key={line.itemId}><span>{line.name} × {line.quantity}</span>
           <span>{money(line.quantity * line.unitPrice)}</span></div>)}
         {tracked.delivery && <div className="row"><span>{tracked.delivery.name} delivery</span><span>{money(tracked.delivery.fee)}</span></div>}
-        <div className="row"><strong>Demo total</strong><strong>{money(tracked.total)}</strong></div>
+        <div className="row"><strong>{tracked.payment === 'Simulated' ? 'Demo total' : tracked.deliveryFeePending ? 'Food subtotal' : 'Order total'}</strong><strong>{money(tracked.total)}</strong></div>
+        {tracked.porterTrackingUrl && <a href={tracked.porterTrackingUrl} target="_blank" rel="noopener noreferrer">Track delivery with Porter</a>}
         <button className="secondary" onClick={() => void refreshTracking()}>Refresh status</button>
       </article>}
     </main>}
 
-    <footer><strong>DONNY’S KITCHEN</strong><p>Good food. Great memories.</p></footer>
+    <footer>{contact && <RestaurantDetails contact={contact} />}<strong>DONNY’S KITCHEN</strong><p>Good food. Great memories.</p></footer>
   </>
 }

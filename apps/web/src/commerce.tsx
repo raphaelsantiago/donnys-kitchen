@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { money } from '@donnys/domain'
 import type { Enquiry, Order } from '@donnys/domain'
-import type { BillingDraft, Campaign, Commerce, DeliveryZone, Quote } from '@donnys/domain/commerce'
+import type { BillingDraft, Campaign, Commerce, DeliveryZone, Quote, RestaurantContact } from '@donnys/domain/commerce'
 import { api } from './api.js'
 
 type Refresh = () => Promise<void>
@@ -121,12 +121,33 @@ function BillingEditor({ bill, enquiry, refresh }: { bill?: BillingDraft; enquir
   </Editor>
 }
 
+function ContactEditor({ contact, refresh }: { contact?: RestaurantContact; refresh: Refresh }) {
+  return <Editor title="Restaurant contact and UPI ordering" kind="restaurant" id="contact" refresh={refresh}
+    values={form => ({
+      whatsapp: text(form, 'whatsapp').trim(), phone: text(form, 'phone').trim(),
+      alternatePhone: text(form, 'alternatePhone').trim(), alternateWhatsApp: form.has('alternateWhatsApp'), contactName: text(form, 'contactName').trim(),
+      email: text(form, 'email').trim(), address: text(form, 'address').trim(), acceptOrders: form.has('acceptOrders'),
+    })}>
+    <p>These details appear on the public website. Use the restaurant's business contact details.</p>
+    <label>WhatsApp number<input name="whatsapp" type="tel" placeholder="+91…" defaultValue={contact?.whatsapp} required /></label>
+    <label>Phone number<input name="phone" type="tel" placeholder="+91…" defaultValue={contact?.phone} required /></label>
+    <label>Alternate phone<input name="alternatePhone" type="tel" placeholder="+91…" defaultValue={contact?.alternatePhone} /></label>
+    <label className="check"><input name="alternateWhatsApp" type="checkbox" defaultChecked={contact?.alternateWhatsApp} /> Alternate number also accepts WhatsApp</label>
+    <label>Contact name<input name="contactName" maxLength={80} defaultValue={contact?.contactName} /></label>
+    <label>Public email<input name="email" type="email" maxLength={160} defaultValue={contact?.email} /></label>
+    <label>Public address<input name="address" maxLength={240} defaultValue={contact?.address} /></label>
+    <label className="check"><input name="acceptOrders" type="checkbox" defaultChecked={contact?.acceptOrders} /> Accept orders for manual UPI payment</label>
+    <button>Save restaurant details</button>
+  </Editor>
+}
+
 export function CommercePanel({ tab, commerce, orders, enquiries, refresh }: {
   tab: string; commerce: Commerce; orders: Order[]; enquiries: Enquiry[]; refresh: Refresh
 }) {
   const [newZone, setNewZone] = useState(0)
   const [newCampaign, setNewCampaign] = useState(0)
   const [newBill, setNewBill] = useState(0)
+  if (tab === 'Contact') return <ContactEditor contact={commerce.restaurant} refresh={refresh} />
   if (tab === 'Delivery') return <div className="grid">
     <ZoneEditor key={'new' + newZone} refresh={async () => { await refresh(); setNewZone(value => value + 1) }} />
     {commerce.zones.map(zone => <ZoneEditor key={zone.id} zone={zone} refresh={refresh} />)}
@@ -141,7 +162,9 @@ export function CommercePanel({ tab, commerce, orders, enquiries, refresh }: {
       .map(enquiry => <BillingEditor key={enquiry.id} enquiry={enquiry} refresh={refresh} />)}
     {commerce.billing.map(bill => <BillingEditor key={bill.id} bill={bill} refresh={refresh} />)}
   </div>
-  if (tab === 'Finance') return orders.length ? <div className="grid">{orders.map(order => {
+  if (tab === 'Finance') {
+    const sampleOrders = orders.filter(order => order.payment === 'Simulated')
+    return sampleOrders.length ? <div className="grid">{sampleOrders.map(order => {
     const existing = commerce.reconciliation.find(entry => entry.id === order.id)
     return <Editor key={order.id} title={order.id.slice(0, 11) + ' · ' + money(order.total)}
       kind="reconciliation" id={order.id} refresh={refresh} values={form => ({ state: text(form, 'state'), note: text(form, 'note') })}>
@@ -152,6 +175,7 @@ export function CommercePanel({ tab, commerce, orders, enquiries, refresh }: {
       <button>Save sample record</button>
     </Editor>
   })}</div> : <p>No sample orders to reconcile.</p>
+  }
   if (tab === 'Audit') return <div className="card table-wrap">
     <table><thead><tr><th>Time</th><th>Action</th><th>Resource</th><th>Actor</th></tr></thead>
       <tbody>{commerce.audit.map((event, index) => <tr key={event.at + index}>

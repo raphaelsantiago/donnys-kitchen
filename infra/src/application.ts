@@ -5,8 +5,11 @@ import { CfnStage, CorsHttpMethod, HttpApi, HttpMethod } from 'aws-cdk-lib/aws-a
 import { HttpJwtAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers'
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations'
 import { ManagedLoginVersion, OAuthScope, UserPool, UserPoolClientIdentityProvider } from 'aws-cdk-lib/aws-cognito'
-import { AttributeType, BillingMode, Table } from 'aws-cdk-lib/aws-dynamodb'
-import { CfnFunction, Runtime } from 'aws-cdk-lib/aws-lambda'
+import { AttributeType, BillingMode, StreamViewType, Table } from 'aws-cdk-lib/aws-dynamodb'
+import { CfnFunction, Code, FilterCriteria, FilterRule, Function, Runtime, StartingPosition } from 'aws-cdk-lib/aws-lambda'
+import { Alarm, Dashboard, GraphWidget, Metric, TreatMissingData } from 'aws-cdk-lib/aws-cloudwatch'
+import { DynamoEventSource, SqsDlq } from 'aws-cdk-lib/aws-lambda-event-sources'
+import { Queue, QueueEncryption } from 'aws-cdk-lib/aws-sqs'
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs'
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs'
 import { BlockPublicAccess, Bucket, BucketEncryption } from 'aws-cdk-lib/aws-s3'
@@ -31,12 +34,16 @@ export class ApplicationStack extends Stack {
     const website = new CfnParameter(this, 'WebsiteOrigin', { type: 'String', default: 'https://donnyskitchen.com' })
     const assetBucket = new CfnParameter(this, 'AssetBucket', { type: 'String' })
     const assetKey = new CfnParameter(this, 'AssetKey', { type: 'String' })
+    const orderMode = new CfnParameter(this, 'OrderMode', {
+      type: 'String', default: 'preview', allowedValues: ['preview', 'manual'],
+    })
     const store = new Table(this, 'ApplicationData', {
       partitionKey: { name: 'kind', type: AttributeType.STRING },
       sortKey: { name: 'id', type: AttributeType.STRING },
       billingMode: BillingMode.PAY_PER_REQUEST,
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
       timeToLiveAttribute: 'expiresAt',
+      stream: StreamViewType.NEW_AND_OLD_IMAGES,
       removalPolicy: RemovalPolicy.RETAIN,
     })
     const staff = new UserPool(this, 'Staff', {
@@ -71,13 +78,14 @@ export class ApplicationStack extends Stack {
         maxAge: Duration.minutes(10),
       },
     })
+    const apiLogs = new LogGroup(this, 'ApiLogs', { retention: RetentionDays.ONE_MONTH })
     const lambda = new NodejsFunction(this, 'ApplicationHandler', {
       entry: fileURLToPath(new URL('../../apps/api/src/app-lambda.ts', import.meta.url)),
       handler: 'handler',
       runtime: Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
-      environment: { TABLE_NAME: store.tableName },
-      logGroup: new LogGroup(this, 'ApiLogs', { retention: RetentionDays.ONE_MONTH }),
+      environment: { TABLE_NAME: store.tableName, ORDER_MODE: orderMode.valueAsString },
+      logGroup: apiLogs,
       bundling: { externalModules: [] },
     })
     const functionResource = lambda.node.defaultChild as CfnFunction
@@ -95,6 +103,7 @@ export class ApplicationStack extends Stack {
       [HttpMethod.GET, '/api/staff/session'], [HttpMethod.GET, '/api/staff/owner'],
       [HttpMethod.GET, '/api/staff/kitchen'], [HttpMethod.PATCH, '/api/staff/owner/menu/{id}'],
       [HttpMethod.PATCH, '/api/staff/kitchen/orders/{id}'],
+      [HttpMethod.PATCH, '/api/staff/owner/orders/{id}'],
       [HttpMethod.PATCH, '/api/staff/owner/commerce/{kind}/{id}'],
     ] as const
     for (const [method, path] of publicRoutes) api.addRoutes({ path, methods: [method], integration })
@@ -103,6 +112,54 @@ export class ApplicationStack extends Stack {
     })
     const stage = api.defaultStage?.node.defaultChild as CfnStage
     stage.defaultRouteSettings = { throttlingBurstLimit: 15, throttlingRateLimit: 5 }
+
+    const accessLogs = new LogGroup(this, 'GatewayAccessLogs', { retention: RetentionDays.ONE_MONTH })
+    stage.accessLogSettings = {
+      destinationArn: accessLogs.logGroupArn,
+      format: JSON.stringify({
+        requestId: '$context.requestId', route: '$context.routeKey', status: '$context.status',
+        latency: '$context.responseLatency',
+      }),
+    }
+    const failures = new Queue(this, 'OrderEventFailures', {
+      encryption: QueueEncryption.SQS_MANAGED, enforceSSL: true, retentionPeriod: Duration.days(14),
+    })
+    const consumer = new Function(this, 'OrderEventConsumer', {
+      runtime: Runtime.NODEJS_22_X, handler: 'index.orderEvents',
+      code: Code.fromBucketV2(Bucket.fromBucketName(this, 'EventCodeBucket', assetBucket.valueAsString), assetKey.valueAsString),
+      timeout: Duration.seconds(10),
+      logGroup: new LogGroup(this, 'OrderEventLogs', { retention: RetentionDays.ONE_MONTH }),
+    })
+    consumer.addEventSource(new DynamoEventSource(store, {
+      startingPosition: StartingPosition.TRIM_HORIZON, batchSize: 25, retryAttempts: 5,
+      maxRecordAge: Duration.hours(2), bisectBatchOnError: true, onFailure: new SqsDlq(failures),
+      filters: [FilterCriteria.filter({ eventName: FilterRule.isEqual('INSERT'), dynamodb: { Keys: { kind: { S: ['order'] } } } }),
+        FilterCriteria.filter({ eventName: FilterRule.isEqual('MODIFY'), dynamodb: { Keys: { kind: { S: ['order'] } } } })],
+    }))
+    const apiErrors = api.metricServerError({ period: Duration.minutes(5), statistic: 'Sum' })
+    const lambdaErrors = lambda.metricErrors({ period: Duration.minutes(5), statistic: 'Sum' })
+    const eventErrors = consumer.metricErrors({ period: Duration.minutes(5), statistic: 'Sum' })
+    const eventLag = new Metric({
+      namespace: 'AWS/Lambda', metricName: 'IteratorAge', dimensionsMap: { FunctionName: consumer.functionName },
+      statistic: 'Maximum', period: Duration.minutes(5),
+    })
+    const queuedFailures = failures.metricApproximateNumberOfMessagesVisible({ period: Duration.minutes(5), statistic: 'Maximum' })
+    for (const [name, metric, threshold] of [
+      ['ApiServerErrors', apiErrors, 3], ['ApiLambdaErrors', lambdaErrors, 1],
+      ['OrderEventErrors', eventErrors, 1], ['OrderEventLag', eventLag, 60000], ['OrderEventFailuresAlarm', queuedFailures, 1],
+    ] as const) {
+      new Alarm(this, name, { metric, threshold, evaluationPeriods: 1, treatMissingData: TreatMissingData.NOT_BREACHING })
+    }
+    const dashboard = new Dashboard(this, 'OperationsDashboard', { dashboardName: 'DonnysKitchen-Operations' })
+    const orderMetrics = ['OrdersAwaitingUPI', 'PaymentsConfirmed', 'PorterLinksAttached', 'OrdersFulfilled'].map(metricName =>
+      new Metric({ namespace: 'DonnysKitchen/Orders', metricName, dimensionsMap: { Environment: 'Production' }, statistic: 'Sum' }))
+    dashboard.addWidgets(
+      new GraphWidget({ title: 'Order activity', left: orderMetrics }),
+      new GraphWidget({ title: 'API and event errors', left: [apiErrors, lambdaErrors, eventErrors, queuedFailures] }),
+      new GraphWidget({ title: 'Order-event lag (ms)', left: [eventLag] }),
+    )
+    new CfnOutput(this, 'OperationsDashboardName', { value: dashboard.dashboardName })
+    new CfnOutput(this, 'OrderFailuresQueueUrl', { value: failures.queueUrl })
 
     new CfnOutput(this, 'ApiUrl', { value: api.apiEndpoint })
     new CfnOutput(this, 'AuthUrl', { value: domain.baseUrl() })

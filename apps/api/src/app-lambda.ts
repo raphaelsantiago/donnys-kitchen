@@ -1,7 +1,7 @@
 import { createApplication } from './application.js'
 import { dynamoStore } from './store.js'
 
-const api = createApplication(dynamoStore(process.env.TABLE_NAME!))
+const api = createApplication(dynamoStore(process.env.TABLE_NAME!), { manualOrders: process.env.ORDER_MODE === 'manual' })
 type Event = {
   rawPath: string
   rawQueryString?: string
@@ -36,3 +36,5 @@ export async function handler(event: Event) {
     }
   }
 }
+
+export { orderEvents } from './order-events.js'

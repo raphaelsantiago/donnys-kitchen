@@ -1,14 +1,14 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { money, nextStatus, statuses } from '@donnys/domain'
-import type { KitchenOrder, MenuItem } from '@donnys/domain'
+import type { KitchenOrder, MenuItem, Order } from '@donnys/domain'
 import { api } from './api.js'
 import { CommercePanel, QuoteEditor } from './commerce.js'
 import type { Demo } from './api.js'
 
 type Props = { data: Demo; refresh: () => Promise<void> }
 const tabs = ['Overview', 'Menu', 'Orders', 'Enquiries'] as const
-const commerceTabs = ['Delivery', 'Campaigns', 'Billing', 'Finance', 'Audit'] as const
+const commerceTabs = ['Delivery', 'Campaigns', 'Billing', 'Finance', 'Audit', 'Contact'] as const
 type Tab = typeof tabs[number] | typeof commerceTabs[number]
 
 function MenuEditor({ item, refresh }: { item: MenuItem; refresh: Props['refresh'] }) {
@@ -71,10 +71,49 @@ function AdvanceOrder({ order, refresh }: { order: KitchenOrder; refresh: Props[
   </>
 }
 
+function OwnerOrderAction({ order, refresh }: { order: Order; refresh: Props['refresh'] }) {
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const paymentPending = order.payment === 'Awaiting UPI'
+  const canAssignPorter = order.payment === 'UPI confirmed' && order.fulfilment === 'Delivery'
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const fields = new FormData(event.currentTarget)
+    let update: object
+    if (order.deliveryFeePending) update = { action: 'delivery-fee', fee: Math.round(Number(fields.get('fee')) * 100) }
+    else if (paymentPending) update = { action: 'confirm-upi', amount: Math.round(Number(fields.get('amount')) * 100) }
+    else update = { action: 'porter-link', url: fields.get('porter') }
+    setBusy(true)
+    setMessage('')
+    try {
+      await api('/staff/owner/orders/' + order.id, { method: 'PATCH', body: JSON.stringify(update) })
+      await refresh()
+      setMessage('Saved.')
+    } catch (failure) {
+      setMessage((failure as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <div className="stack">
+    {!paymentPending && <AdvanceOrder order={order} refresh={refresh} />}
+    {(paymentPending || canAssignPorter) && <form className="stack" onSubmit={submit}>
+      {order.deliveryFeePending ? <label>Agreed delivery fee (INR)
+        <input name="fee" type="number" min="0" max="100000" step="0.01" required />
+      </label> : paymentPending
+        ? <label>Amount received (INR)<input name="amount" type="number" min="0.01" step="0.01" required /></label>
+        : <label>Porter tracking URL<input name="porter" type="url" placeholder="https://…" defaultValue={order.porterTrackingUrl} maxLength={2048} required /></label>}
+      <button disabled={busy}>{order.deliveryFeePending ? 'Save delivery fee' : paymentPending ? 'Confirm received UPI' : 'Save tracking link'}</button>
+      {message && <p role="status">{message}</p>}
+    </form>}
+  </div>
+}
+
 export function Owner({ data, refresh }: Props) {
   const [tab, setTab] = useState<Tab>('Overview')
   const visibleTabs = data.commerce ? [...tabs, ...commerceTabs] : tabs
-  const active = data.orders.filter(order => order.status !== 'Completed').length
+  const active = data.orders.filter(order => order.status !== 'Completed' || order.payment === 'Awaiting UPI').length
   return <div className="owner">
     <nav aria-label="Owner workspace" className="sidebar">
       {visibleTabs.map(name => <button key={name} className={name === tab ? '' : 'secondary'} aria-pressed={name === tab}
@@ -86,14 +125,14 @@ export function Owner({ data, refresh }: Props) {
       {tab === 'Overview' && <div className="grid">
         <article className="card"><p>Active orders</p><strong className="metric">{active}</strong></article>
         <article className="card"><p>Enquiries</p><strong className="metric">{data.enquiries.length}</strong></article>
-        <article className="card"><p>Simulated order value</p><strong className="metric">{money(data.orders.reduce((total, order) => total + order.total, 0))}</strong></article>
+        <article className="card"><p>UPI payments confirmed</p><strong className="metric">{money(data.orders.filter(order => order.payment === 'UPI confirmed').reduce((total, order) => total + order.total, 0))}</strong></article>
       </div>}
       {tab === 'Menu' && <div className="grid">{data.catalogue.map(item => <MenuEditor key={item.id} item={item} refresh={refresh} />)}</div>}
       {tab === 'Orders' && <div className="table-wrap card"><table>
-        <thead><tr><th>Order</th><th>Fulfilment</th><th>Total</th><th>Status</th><th>Next action</th></tr></thead>
+        <thead><tr><th>Order</th><th>Fulfilment</th><th>Total</th><th>Payment</th><th>Status</th><th>Next action</th></tr></thead>
         <tbody>{data.orders.map(order => <tr key={order.id}>
-          <th scope="row">{order.id.slice(0, 11)}</th><td>{order.fulfilment}</td><td>{money(order.total)}</td>
-          <td>{order.status}</td><td><AdvanceOrder order={order} refresh={refresh} /></td>
+          <th scope="row">{order.payment === 'Simulated' ? order.id.slice(0, 11) : order.id}</th><td>{order.fulfilment}</td><td>{money(order.total)}</td>
+          <td>{order.payment}</td><td>{order.payment === 'Awaiting UPI' ? 'Awaiting payment' : order.status}</td><td><OwnerOrderAction order={order} refresh={refresh} /></td>
         </tr>)}</tbody>
       </table></div>}
       {tab === 'Enquiries' && <div className="grid">{data.enquiries.length ? data.enquiries.map(enquiry =>

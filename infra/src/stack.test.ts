@@ -55,3 +55,17 @@ test('application gateway applies JWT authentication only to staff endpoints', (
   template.hasResourceProperties('AWS::Cognito::UserPoolGroup', { GroupName: 'admin' })
   template.hasResourceProperties('AWS::Cognito::UserPoolGroup', { GroupName: 'chef' })
 })
+
+test('production order events have a retry destination, alarms, and operational dashboard', () => {
+  const template = Template.fromStack(new ApplicationStack(new App(), 'TestMonitoring'))
+  template.hasResourceProperties('AWS::DynamoDB::Table', {
+    StreamSpecification: { StreamViewType: 'NEW_AND_OLD_IMAGES' },
+  })
+  template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+    BisectBatchOnFunctionError: true, MaximumRetryAttempts: 5,
+    DestinationConfig: { OnFailure: { Destination: Match.anyValue() } },
+  })
+  template.hasResourceProperties('AWS::SQS::Queue', { SqsManagedSseEnabled: true })
+  template.resourceCountIs('AWS::CloudWatch::Alarm', 5)
+  template.resourceCountIs('AWS::CloudWatch::Dashboard', 1)
+})

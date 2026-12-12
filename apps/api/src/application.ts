@@ -1,7 +1,7 @@
 import { menu, nextStatus, priceOrder } from '@donnys/domain'
 import type { Enquiry, MenuItem, Order } from '@donnys/domain'
 import { canUseStaffView, staffRole } from '@donnys/domain/access'
-import { acceptQuote, audit, changeCommerce, getQuote, ownerCommerce, publicOptions } from './commerce.js'
+import { acceptQuote, audit, changeCommerce, getQuote, ownerCommerce, publicOptions, restaurantContact } from './commerce.js'
 import type { DeliveryZone } from '@donnys/domain/commerce'
 import type { Store } from './store.js'
 
@@ -12,7 +12,7 @@ const json = (value: unknown, status = 200) => Response.json(value, {
 })
 const problem = (message: string, status: number) => json({ error: message }, status)
 
-export function createApplication(store: Store) {
+export function createApplication(store: Store, { manualOrders = false } = {}) {
   async function catalogue() {
     const overrides = new Map((await store.list<MenuItem>('menu')).map(item => [item.id, item]))
     return menu.map(item => overrides.get(item.id) ?? item)
@@ -33,7 +33,7 @@ export function createApplication(store: Store) {
 
     if (method === 'GET') {
       if (path === '/api/health') return json({ status: 'ok' })
-      if (path === '/api/options') return json(await publicOptions(store))
+      if (path === '/api/options') return json(await publicOptions(store, manualOrders))
       if (path.startsWith('/api/quotes/')) {
         const quote = await getQuote(store, path.slice('/api/quotes/'.length))
         return quote ? json(quote.value) : problem('Quote not found.', 404)
@@ -50,7 +50,7 @@ export function createApplication(store: Store) {
       }
       if (path === '/api/staff/kitchen') {
         const orders = await store.list<Order>('order')
-        return json({ orders: newest(orders).map(({ id, fulfilment, status, lines }) => ({
+        return json({ orders: newest(orders.filter(order => manualOrders ? order.payment === 'UPI confirmed' : order.payment !== 'Awaiting UPI')).map(({ id, fulfilment, status, lines }) => ({
           id, fulfilment, status, lines: lines.map(({ itemId, name, quantity }) => ({ itemId, name, quantity })),
         })) })
       }
@@ -100,10 +100,11 @@ export function createApplication(store: Store) {
       const replay = async () => {
         const saved = await store.get<{ fingerprint: string; order: Order }>(lookup)
         if (!saved) return undefined
-        return saved.value.fingerprint === fingerprint ? json(saved.value.order) : problem('This request key was already used.', 409)
+        return saved.value.fingerprint === fingerprint ? json((await store.get<Order>({ kind: 'order', id: saved.value.order.id }))?.value ?? saved.value.order) : problem('This request key was already used.', 409)
       }
       const existing = await replay()
       if (existing) return existing
+      if (manualOrders && !(await restaurantContact(store))?.acceptOrders) return problem('The restaurant is not accepting online orders.', 503)
       const items = await catalogue()
       let priced
       try {
@@ -112,15 +113,22 @@ export function createApplication(store: Store) {
         return problem((error as Error).message, 400)
       }
       let delivery: Order['delivery']
+      let deliveryFeePending = false
       if (fulfilment === 'Delivery') {
-        if (typeof zoneId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(zoneId)) return problem('Choose an available delivery zone.', 400)
-        const zone = await store.get<DeliveryZone>({ kind: 'zone', id: zoneId })
-        if (!zone?.value.enabled) return problem('This delivery zone is unavailable.', 400)
-        delivery = { zoneId, name: zone.value.name, fee: zone.value.fee }
+        if (manualOrders && !zoneId && !(await store.list<DeliveryZone>('zone')).some(zone => zone.enabled)) {
+          deliveryFeePending = true
+        } else {
+          if (typeof zoneId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(zoneId)) return problem('Choose an available delivery zone.', 400)
+          const zone = await store.get<DeliveryZone>({ kind: 'zone', id: zoneId })
+          if (!zone?.value.enabled) return problem('This delivery zone is unavailable.', 400)
+          delivery = { zoneId, name: zone.value.name, fee: zone.value.fee }
+        }
       }
+      const total = priced.total + (delivery?.fee ?? 0)
+      if (manualOrders && data.expectedTotal !== total) return problem('The order total changed. Refresh your bag and try again.', 409)
       const order: Order = {
-        ...priced, total: priced.total + (delivery?.fee ?? 0), delivery, id: 'DK-' + crypto.randomUUID(), fulfilment, status: 'Confirmed',
-        payment: 'Simulated', createdAt: new Date().toISOString(),
+        ...priced, total, delivery, deliveryFeePending, id: 'DK-' + crypto.randomUUID(), fulfilment, status: 'Confirmed',
+        payment: manualOrders ? 'Awaiting UPI' : 'Simulated', createdAt: new Date().toISOString(),
       }
       const saved = await store.write([
         { ...lookup, value: { fingerprint, order }, expiresAt: Math.floor(Date.now() / 1000) + 86400 },
@@ -142,13 +150,61 @@ export function createApplication(store: Store) {
       return json({ id: enquiry.id }, 201)
     }
 
+    if (method === 'PATCH' && path.startsWith('/api/staff/owner/orders/')) {
+      const id = path.slice('/api/staff/owner/orders/'.length)
+      if (!orderId.test(id)) return problem('Order not found.', 404)
+      const key = { kind: 'order', id }
+      const current = await store.get<Order>(key)
+      if (!current) return problem('Order not found.', 404)
+      const order = current.value
+      let updated: Order
+      let action: string
+      if (data.action === 'confirm-upi') {
+        if (order.payment === 'UPI confirmed') return json(order)
+        if (order.payment !== 'Awaiting UPI') return problem('This order has no outstanding UPI payment.', 409)
+        if (order.deliveryFeePending) return problem('Set the delivery fee before confirming payment.', 409)
+        if (data.amount !== order.total) return problem('Confirm the exact amount received before releasing this order.', 400)
+        updated = { ...order, payment: 'UPI confirmed' }
+        action = 'order:upi-confirmed'
+      } else if (data.action === 'delivery-fee') {
+        if (order.payment !== 'Awaiting UPI' || !order.deliveryFeePending) {
+          return problem('This order does not need a delivery quote.', 409)
+        }
+        if (typeof data.fee !== 'number' || !Number.isSafeInteger(data.fee) || data.fee < 0 || data.fee > 10000000) {
+          return problem('Enter a delivery fee from ₹0 to ₹1,00,000.', 400)
+        }
+        updated = { ...order, total: order.total + data.fee, deliveryFeePending: false,
+          delivery: { zoneId: 'restaurant-quote', name: 'Restaurant-arranged', fee: data.fee } }
+        action = 'order:delivery-fee-saved'
+      } else if (data.action === 'porter-link') {
+        if (order.payment !== 'UPI confirmed' || order.fulfilment !== 'Delivery') {
+          return problem('Confirm UPI payment for this delivery order first.', 409)
+        }
+        const link = porterUrl(data.url)
+        if (!link) return problem('Enter a valid HTTPS tracking link from Porter.', 400)
+        if (link === order.porterTrackingUrl) return json(order)
+        updated = { ...order, porterTrackingUrl: link }
+        action = 'order:porter-link-saved'
+      } else return problem('Unknown order action.', 400)
+      const saved = await store.write([
+        { ...key, value: updated, revision: current.revision }, audit(actor, action, id),
+      ])
+      return saved ? json(updated) : problem('The order changed. Refresh and try again.', 409)
+    }
+
     if (method === 'PATCH' && path.startsWith('/api/staff/kitchen/orders/')) {
       const id = path.slice('/api/staff/kitchen/orders/'.length)
       if (!orderId.test(id)) return problem('Order not found.', 404)
       const key = { kind: 'order', id }
       const current = await store.get<Order>(key)
       if (!current) return problem('Order not found.', 404)
+      if (manualOrders && current.value.payment === 'Simulated') return problem('Sample orders are closed for the production kitchen.', 409)
+      if (current.value.payment === 'Awaiting UPI') return problem('The restaurant must confirm UPI payment before preparation.', 409)
       const status = nextStatus(current.value.status)
+      if (status === 'Completed' && current.value.payment === 'UPI confirmed' &&
+        current.value.fulfilment === 'Delivery' && !current.value.porterTrackingUrl) {
+        return problem('Add the Porter tracking link before marking this order dispatched.', 409)
+      }
       if (!status || status !== data.status) return problem('The order has changed. Refresh the queue.', 409)
       const saved = await store.write([
         { ...key, value: { ...current.value, status }, revision: current.revision },
@@ -177,4 +233,17 @@ export function createApplication(store: Store) {
 
 function newest<T extends { createdAt?: string }>(items: T[]): T[] {
   return items.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''))
+}
+
+function porterUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return
+  try {
+    const url = new URL(value.trim())
+    const domains = ['porter.in', 'theporter.in']
+    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+      !domains.some(domain => url.hostname === domain || url.hostname.endsWith('.' + domain))) return
+    return url.href
+  } catch {
+    return
+  }
 }
