@@ -58,3 +58,12 @@ The stack's `DemoUrl` output is the CloudFront URL. To attach a custom domain, i
 The separate `DonnysKitchenFoundation` stack contains the backend foundation for a later release.
 
 See the [ADR register](docs/adr/README.md) for design decisions and the scope of later releases. AWS deployment and live UPI activation each require explicit approval.
+
+
+## AWS application access
+
+The AWS application build uses Cognito and the persistent API. Customer View is public. The Cognito `admin` group can use `/admin` and `/kitchen`. The `chef` group can use `/kitchen`. Assign a staff group before sending the user's Cognito invitation. The default build retains the local sample workflow. The `aws-demo` build retains the browser-only review workflow.
+
+The `DonnysKitchenApplicationAssets` stack holds private Lambda packages. After synthesis, read the `ApplicationHandler/Code` entry from `cdk.out/DonnysKitchenApplication.assets.json`, zip the contents of its asset directory, and upload the zip to the private asset bucket using a versioned key. Deploy the `DonnysKitchenApplication` template using `CAPABILITY_IAM` with that `AssetBucket` and `AssetKey` and the intended `WebsiteOrigin`. Build the UI with `npm run build -- --mode aws-app`. Upload its versioned assets, then `staff-config.json` with the application's `ApiUrl`, `AuthUrl` and `ClientId` outputs under `apiUrl`, `authUrl` and `clientId`. Upload `index.html` last.
+
+The AWS application is a persistent preview. Use fictional details. Payments, refunds, deposits, and billing previews do not move money or produce statutory documents. The ADRs record the remaining launch prerequisites.

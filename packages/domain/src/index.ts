@@ -29,10 +29,13 @@ export type Order = {
   lines: Line[]
   total: number
   fulfilment: Fulfilment
+  delivery?: { zoneId: string; name: string; fee: number }
   status: Status
   payment: 'Simulated'
+  createdAt?: string
 }
-export type Enquiry = { id: string; kind: 'Catering' | 'Corporate'; occasion: string; guests: number; date: string }
+export type KitchenOrder = Pick<Order, 'id' | 'fulfilment' | 'status'> & { lines: Pick<Line, 'itemId' | 'name' | 'quantity'>[] }
+export type Enquiry = { id: string; kind: 'Catering' | 'Corporate'; occasion: string; guests: number; date: string; createdAt?: string }
 export const money = (paise: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(paise / 100)
 export const nextStatus = (status: Status): Status | undefined => statuses[statuses.indexOf(status) + 1]
 

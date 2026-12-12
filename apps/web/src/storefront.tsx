@@ -1,13 +1,14 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { categories, money, priceOrder, statuses } from '@donnys/domain'
 import type { Enquiry, Fulfilment, Order } from '@donnys/domain'
-import { api } from './api.js'
+import type { PublicOptions, Quote } from '@donnys/domain/commerce'
+import { api, awsApplication } from './api.js'
 import type { Demo } from './api.js'
 
 const pages = ['Home', 'Menu', 'Catering', 'Festive', 'Corporate', 'Track order'] as const
 type Page = typeof pages[number] | 'Bag'
-type Props = { data: Demo; refresh: () => Promise<void> }
+type Props = { data: Demo; options?: PublicOptions; refresh: () => Promise<void> }
 
 function Photo({ image, label, featured = false }: { image: string; label: string; featured?: boolean }) {
   return <div className="photo">
@@ -21,6 +22,30 @@ function EnquiryForm({ kind, refresh }: { kind: Enquiry['kind']; refresh: Props[
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [reference, setReference] = useState('')
+  const [quote, setQuote] = useState<Quote>()
+  const [quoteError, setQuoteError] = useState('')
+
+  async function lookUpQuote(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setQuoteError('')
+    setQuote(undefined)
+    try {
+      setQuote(await api<Quote>('/quotes/' + encodeURIComponent(reference.trim())))
+    } catch (failure) {
+      setQuoteError((failure as Error).message)
+    }
+  }
+
+  async function accept() {
+    if (!quote) return
+    setQuoteError('')
+    try {
+      setQuote(await api<Quote>('/quotes/' + quote.id, { method: 'POST', body: '{}' }))
+    } catch (failure) {
+      setQuoteError((failure as Error).message)
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -30,12 +55,15 @@ function EnquiryForm({ kind, refresh }: { kind: Enquiry['kind']; refresh: Props[
     setMessage('')
     setError('')
     try {
-      await api('/demo/enquiries', {
+      const saved = await api<{ id: string }>('/demo/enquiries', {
         method: 'POST',
         body: JSON.stringify({ kind, occasion: fields.get('occasion'), guests: Number(fields.get('guests')), date: fields.get('date') }),
       })
       form.reset()
-      setMessage('Demo enquiry saved. Open Owner view to review it.')
+      if (awsApplication) {
+        setMessage('Demo enquiry saved. Keep reference ' + saved.id + (kind === 'Catering' ? ' to check your sample quote.' : '.'))
+        setReference(saved.id)
+      } else setMessage('Demo enquiry saved. Open Owner view to review it.')
       await refresh()
     } catch (failure) {
       setError((failure as Error).message)
@@ -55,19 +83,38 @@ function EnquiryForm({ kind, refresh }: { kind: Enquiry['kind']; refresh: Props[
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
     </form>
+    {awsApplication && kind === 'Catering' && <section className="card stack">
+      <h2>Find your quote</h2>
+      <form className="stack" onSubmit={lookUpQuote}>
+        <label>Quote reference<input value={reference} onChange={event => setReference(event.target.value)} required maxLength={36} /></label>
+        <button>Find quote</button>
+      </form>
+      {quoteError && <p role="alert">{quoteError}</p>}
+      {quote && <div className="stack">
+        <p>{quote.description} · {quote.status}</p>
+        <p>Total {money(quote.total)} · Sample deposit {money(quote.depositDue)}</p>
+        {quote.demoDepositReceived && <p>Sample deposit recorded.</p>}
+        {quote.status === 'Issued' && <button onClick={() => void accept()}>Accept sample quote</button>}
+      </div>}
+    </section>}
   </main>
 }
 
-export function Storefront({ data, refresh }: Props) {
+export function Storefront({ data, options, refresh }: Props) {
   const [page, setPage] = useState<Page>('Home')
   const [filter, setFilter] = useState<string>('All')
   const [cart, setCart] = useState<Record<string, number>>({})
+  const [zoneId, setZoneId] = useState('')
   const [fulfilment, setFulfilment] = useState<Fulfilment>('Pickup')
   const [receipt, setReceipt] = useState<Order>()
+  const [trackingId, setTrackingId] = useState(() => awsApplication ? sessionStorage.getItem('donnys-order') : null)
+  const [trackingError, setTrackingError] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const requestKey = useRef<string | undefined>(undefined)
   const count = Object.values(cart).reduce((sum, quantity) => sum + quantity, 0)
+  const zone = options?.zones.find(item => item.id === zoneId)
+  const requiresZone = awsApplication && fulfilment === 'Delivery'
   const items = data.catalogue.filter(item => item.available)
   const visible = page === 'Home' ? items.slice(0, 3) : items.filter(item =>
     page === 'Festive' ? item.category === 'Festive' : filter === 'All' || item.category === filter)
@@ -75,9 +122,31 @@ export function Storefront({ data, refresh }: Props) {
   let total: number | undefined
   if (count) {
     try {
-      total = priceOrder(data.catalogue, cart).total
+      total = priceOrder(data.catalogue, cart).total + (requiresZone ? zone?.fee ?? 0 : 0)
     } catch {
       total = undefined
+    }
+  }
+
+  useEffect(() => {
+    if (!awsApplication || !trackingId || page !== 'Track order') return
+    let active = true
+    setTrackingError('')
+    api<Order>('/orders/' + encodeURIComponent(trackingId)).then(order => {
+      if (active) setReceipt(order)
+    }).catch(failure => {
+      if (active) setTrackingError((failure as Error).message)
+    })
+    return () => { active = false }
+  }, [page, trackingId])
+
+  async function refreshTracking() {
+    if (!awsApplication || !trackingId) return refresh()
+    setTrackingError('')
+    try {
+      setReceipt(await api<Order>('/orders/' + encodeURIComponent(trackingId)))
+    } catch (failure) {
+      setTrackingError((failure as Error).message)
     }
   }
 
@@ -99,7 +168,7 @@ export function Storefront({ data, refresh }: Props) {
   }
 
   async function checkout() {
-    if (busy || total === undefined) return
+    if (busy || total === undefined || (requiresZone && !zone)) return
     requestKey.current ??= crypto.randomUUID()
     setBusy(true)
     setError('')
@@ -107,9 +176,13 @@ export function Storefront({ data, refresh }: Props) {
       const order = await api<Order>('/demo/orders', {
         method: 'POST',
         headers: { 'Idempotency-Key': requestKey.current },
-        body: JSON.stringify({ cart, fulfilment }),
+        body: JSON.stringify({ cart, fulfilment, zoneId: requiresZone ? zone?.id : undefined }),
       })
       setReceipt(order)
+      if (awsApplication) {
+        sessionStorage.setItem('donnys-order', order.id)
+        setTrackingId(order.id)
+      }
       setCart({})
       requestKey.current = undefined
       go('Track order')
@@ -124,7 +197,8 @@ export function Storefront({ data, refresh }: Props) {
   const tracked = receipt && (data.orders.find(order => order.id === receipt.id) ?? receipt)
 
   return <>
-    <div className="announcement"><button onClick={() => go('Festive')}>Christmas &amp; New Year collection</button></div>
+    {(options?.campaign || !awsApplication) && <div className="announcement"><button onClick={() => go('Festive')}>
+      {options?.campaign?.title ?? 'Christmas & New Year collection'}</button></div>}
     <header className="site-header">
       <button className="brand" onClick={() => go('Home')}>DONNY’S<span>KITCHEN</span></button>
       <nav aria-label="Storefront">{pages.map(name => <button className="nav-button" key={name}
@@ -185,10 +259,14 @@ export function Storefront({ data, refresh }: Props) {
         <label>Fulfilment <select value={fulfilment} disabled={busy} onChange={event => {
           setFulfilment(event.target.value as Fulfilment)
           requestKey.current = undefined
-        }}><option>Pickup</option><option>Delivery</option></select></label>
+        }}><option>Pickup</option><option disabled={awsApplication && !options?.zones.length}>Delivery</option></select></label>
+        {requiresZone && <label>Delivery zone<select value={zoneId} disabled={busy} onChange={event => {
+          setZoneId(event.target.value)
+          requestKey.current = undefined
+        }}><option value="">Choose a zone</option>{options?.zones.map(item => <option key={item.id} value={item.id}>{item.name} · {money(item.fee)}</option>)}</select></label>}
         <p className="notice">{total === undefined ? 'Remove unavailable items to continue.' : 'Demo payment only. No money will be collected.'}</p>
         {total !== undefined && <div className="row"><strong>Total</strong><strong>{money(total)}</strong></div>}
-        <button disabled={busy || total === undefined} onClick={() => void checkout()}>Simulate payment</button>
+        <button disabled={busy || total === undefined || (requiresZone && !zone)} onClick={() => void checkout()}>Simulate payment</button>
         {error && <p role="alert">{error}</p>}
       </>}
       <button className="secondary" onClick={() => go('Menu')}>Browse menu</button>
@@ -196,14 +274,16 @@ export function Storefront({ data, refresh }: Props) {
 
     {page === 'Track order' && <main className="wrap narrow stack">
       <h1>Track your order</h1>
+      {trackingError && <p role="alert">{trackingError}</p>}
       {!tracked ? <p>Your demo order will appear here after checkout.</p> : <article className="card stack">
         <h2>Order {tracked.id.slice(0, 11)}</h2>
         <p>{tracked.fulfilment} · Simulated payment</p>
         <ol className="stages">{statuses.map(status => <li key={status} aria-current={tracked.status === status ? 'step' : undefined}>{status}</li>)}</ol>
         {tracked.lines.map(line => <div className="row" key={line.itemId}><span>{line.name} × {line.quantity}</span>
           <span>{money(line.quantity * line.unitPrice)}</span></div>)}
+        {tracked.delivery && <div className="row"><span>{tracked.delivery.name} delivery</span><span>{money(tracked.delivery.fee)}</span></div>}
         <div className="row"><strong>Demo total</strong><strong>{money(tracked.total)}</strong></div>
-        <button className="secondary" onClick={() => void refresh()}>Refresh status</button>
+        <button className="secondary" onClick={() => void refreshTracking()}>Refresh status</button>
       </article>}
     </main>}
 

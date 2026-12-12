@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import { App } from 'aws-cdk-lib'
 import { Match, Template } from 'aws-cdk-lib/assertions'
 import { KitchenStack } from './stack.js'
+import { ApplicationStack } from './application.js'
 import { HostingStack } from './hosting.js'
 
 test('cloud foundation uses a private origin and exposes only the read-only API', () => {
@@ -39,4 +40,18 @@ test('review hosting serves a private bucket without a public application API', 
       DefaultCacheBehavior: Match.objectLike({ ViewerProtocolPolicy: 'redirect-to-https' }),
     }),
   })
+})
+
+test('application gateway applies JWT authentication only to staff endpoints', () => {
+  const template = Template.fromStack(new ApplicationStack(new App(), 'TestApplication'))
+  template.hasResourceProperties('AWS::ApiGatewayV2::Route', {
+    RouteKey: 'GET /api/menu', AuthorizationType: 'NONE',
+  })
+  for (const route of ['GET /api/staff/owner', 'GET /api/staff/kitchen', 'PATCH /api/staff/owner/menu/{id}']) {
+    template.hasResourceProperties('AWS::ApiGatewayV2::Route', {
+      RouteKey: route, AuthorizationType: 'JWT', AuthorizationScopes: ['openid'],
+    })
+  }
+  template.hasResourceProperties('AWS::Cognito::UserPoolGroup', { GroupName: 'admin' })
+  template.hasResourceProperties('AWS::Cognito::UserPoolGroup', { GroupName: 'chef' })
 })

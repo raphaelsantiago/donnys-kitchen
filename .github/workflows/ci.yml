@@ -18,4 +18,5 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run build -- --mode aws-demo
+      - run: npm run build -- --mode aws-app
       - run: npm run synth

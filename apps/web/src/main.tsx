@@ -1,9 +1,10 @@
 import { StrictMode, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { api, hostedDemo } from './api.js'
+import { api, awsApplication, hostedDemo } from './api.js'
 import type { Demo } from './api.js'
 import { Storefront } from './storefront.js'
 import { Kitchen, Owner } from './operations.js'
+import { LiveApp } from './live-app.js'
 import './styles.css'
 
 const views = ['Customer', 'Owner', 'Kitchen'] as const
@@ -54,9 +55,9 @@ function App() {
     {data && <>
       <div hidden={view !== 'Customer'}><Storefront data={data} refresh={refresh} /></div>
       {view === 'Owner' && <Owner data={data} refresh={refresh} />}
-      {view === 'Kitchen' && <Kitchen data={data} refresh={refresh} />}
+      {view === 'Kitchen' && <Kitchen orders={data.orders} refresh={refresh} />}
     </>}
   </>
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)
+createRoot(document.getElementById('root')!).render(<StrictMode>{awsApplication ? <LiveApp /> : <App />}</StrictMode>)

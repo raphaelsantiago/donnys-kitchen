@@ -106,3 +106,12 @@ th, td { padding: .7rem; border-bottom: 1px solid var(--line); white-space: nowr
   .grid { grid-template-columns: 1fr; }
   .review { justify-content: center; }
 }
+
+fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.reference { overflow-wrap: anywhere; }
+@media print {
+  body:has(.printable-draft) * { visibility: hidden; }
+  body .printable-draft, body .printable-draft * { visibility: visible; }
+  body .printable-draft { position: absolute; inset: 0; border: 0; }
+  body .printable-draft button { display: none; }
+}

@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { money, nextStatus, statuses } from '@donnys/domain'
-import type { MenuItem, Order } from '@donnys/domain'
+import type { KitchenOrder, MenuItem } from '@donnys/domain'
 import { api } from './api.js'
+import { CommercePanel, QuoteEditor } from './commerce.js'
 import type { Demo } from './api.js'
 
 type Props = { data: Demo; refresh: () => Promise<void> }
 const tabs = ['Overview', 'Menu', 'Orders', 'Enquiries'] as const
+const commerceTabs = ['Delivery', 'Campaigns', 'Billing', 'Finance', 'Audit'] as const
+type Tab = typeof tabs[number] | typeof commerceTabs[number]
 
 function MenuEditor({ item, refresh }: { item: MenuItem; refresh: Props['refresh'] }) {
   const [message, setMessage] = useState('')
@@ -40,7 +43,7 @@ function MenuEditor({ item, refresh }: { item: MenuItem; refresh: Props['refresh
   </form>
 }
 
-function AdvanceOrder({ order, refresh }: { order: Order; refresh: Props['refresh'] }) {
+function AdvanceOrder({ order, refresh }: { order: KitchenOrder; refresh: Props['refresh'] }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const status = nextStatus(order.status)
@@ -69,11 +72,12 @@ function AdvanceOrder({ order, refresh }: { order: Order; refresh: Props['refres
 }
 
 export function Owner({ data, refresh }: Props) {
-  const [tab, setTab] = useState<typeof tabs[number]>('Overview')
+  const [tab, setTab] = useState<Tab>('Overview')
+  const visibleTabs = data.commerce ? [...tabs, ...commerceTabs] : tabs
   const active = data.orders.filter(order => order.status !== 'Completed').length
   return <div className="owner">
     <nav aria-label="Owner workspace" className="sidebar">
-      {tabs.map(name => <button key={name} className={name === tab ? '' : 'secondary'} aria-pressed={name === tab}
+      {visibleTabs.map(name => <button key={name} className={name === tab ? '' : 'secondary'} aria-pressed={name === tab}
         onClick={() => setTab(name)}>{name}</button>)}
     </nav>
     <main className="wrap stack">
@@ -93,19 +97,22 @@ export function Owner({ data, refresh }: Props) {
         </tr>)}</tbody>
       </table></div>}
       {tab === 'Enquiries' && <div className="grid">{data.enquiries.length ? data.enquiries.map(enquiry =>
-        <article className="card stack" key={enquiry.id}><span className="tag">{enquiry.kind}</span>
+        data.commerce && enquiry.kind === 'Catering'
+          ? <QuoteEditor key={enquiry.id} enquiry={enquiry} quote={data.commerce.quotes.find(quote => quote.id === enquiry.id)} refresh={refresh} />
+          : <article className="card stack" key={enquiry.id}><span className="tag">{enquiry.kind}</span>
           <h3>{enquiry.occasion}</h3><p>{enquiry.guests} {enquiry.kind === 'Catering' ? 'guests' : 'meals'} · {enquiry.date}</p>
         </article>) : <p>No demo enquiries yet.</p>}</div>}
+      {data.commerce && <CommercePanel tab={tab} commerce={data.commerce} orders={data.orders} enquiries={data.enquiries} refresh={refresh} />}
     </main>
   </div>
 }
 
-export function Kitchen({ data, refresh }: Props) {
+export function Kitchen({ orders, refresh }: { orders: KitchenOrder[]; refresh: Props['refresh'] }) {
   return <main className="kitchen">
     <div className="wrap stack">
       <div className="row section-head"><h1>Kitchen display</h1><button onClick={() => void refresh()}>Refresh queue</button></div>
       <div className="grid">{statuses.slice(0, -1).map(status => {
-        const queue = data.orders.filter(order => order.status === status)
+        const queue = orders.filter(order => order.status === status)
         return <section key={status} className="stack"><h2>{status} · {queue.length}</h2>
           {queue.length ? queue.map(order => <article key={order.id} className="card stack">
             <h3>{order.id.slice(0, 11)} · {order.fulfilment}</h3>
@@ -114,7 +121,7 @@ export function Kitchen({ data, refresh }: Props) {
           </article>) : <p>No orders in this stage.</p>}
         </section>
       })}</div>
-      <p>Completed · {data.orders.filter(order => order.status === 'Completed').length}</p>
+      <p>Completed · {orders.filter(order => order.status === 'Completed').length}</p>
     </div>
   </main>
 }
