@@ -15,7 +15,7 @@ function memoryStore(): Store {
     },
     async write(entries: Write[]) {
       if (entries.some(entry => records.get(key(entry))?.revision !== entry.revision)) return false
-      for (const entry of entries) records.set(key(entry), { value: entry.value, revision: (entry.revision ?? 0) + 1 })
+      for (const entry of entries.filter(entry => !entry.checkOnly)) records.set(key(entry), { value: entry.value, revision: (entry.revision ?? 0) + 1 })
       return true
     },
   }
@@ -184,4 +184,70 @@ test('admins can add and rename dishes with a photo while order lines retain the
   const receipt = await (await api(request('/orders/' + order.id))).json()
   assert.equal(receipt.lines[0].name, 'Coconut rice')
   assert.equal(receipt.total, 16000)
+})
+
+test('festive reservations respect IST cutoff, shared capacity, version snapshots and Wine exclusion', async () => {
+  const store = memoryStore()
+  let now = '2027-12-24T18:29:00.000Z'
+  const api = createApplication(store, { manualOrders: true, festivePreorders: true, clock: () => now })
+  const slotId = crypto.randomUUID()
+  const packageId = crypto.randomUUID()
+  const secondId = crypto.randomUUID()
+  const campaignId = crypto.randomUUID()
+  const save = (path: string, data: object) => api(request(path, 'PATCH', data), admin)
+  await save('/staff/owner/commerce/restaurant/contact', { whatsapp: '+919999999999', phone: '+918888888888', acceptOrders: true })
+  await save('/staff/owner/commerce/campaign/' + campaignId, {
+    title: 'Fixture campaign', startsAt: '2027-12-23T00:00:00+05:30', endsAt: '2027-12-27T00:00:00+05:30', enabled: true,
+  })
+  assert.equal((await save('/staff/owner/festive/slots/' + slotId, {
+    startsAt: '2027-12-26T12:30', fulfilment: 'Pickup', capacity: 1, enabled: true,
+  })).status, 200)
+  const data = {
+    name: 'Fixture Feast', description: 'Fixture only', components: [{ name: 'Rice', quantity: '500 g' }],
+    campaignId, price: 150000, servings: 4, dietary: 'Vegetarian', allergens: 'Contains dairy',
+    taxClassification: 'Test classification', opensAt: '2027-12-24T00:00', cutoffAt: '2027-12-25T00:00',
+    leadMinutes: 60, slotIds: [slotId], verified: true, published: true,
+  }
+  const path = '/staff/owner/festive/packages/'
+  assert.equal((await save(path + packageId, { ...data, verified: false })).status, 400)
+  assert.equal((await save(path + packageId, { ...data, components: [{ name: 'Red wine', quantity: '1 bottle' }] })).status, 400)
+  assert.equal((await save(path + packageId, { ...data, price: null })).status, 400)
+  assert.equal((await save(path + packageId, data)).status, 200)
+  assert.equal((await save(path + secondId, { ...data, name: 'Another fixture' })).status, 200)
+  const bookings = (id: string, key: string, version = 1, expectedTotal = 150000) =>
+    api(new Request('https://example.test/api/festive/preorders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify({ packageId: id, slotId, version, expectedTotal, quantity: 1 }),
+    }))
+  const firstKey = crypto.randomUUID()
+  const secondKey = crypto.randomUUID()
+  const [left, right] = await Promise.all([bookings(packageId, firstKey), bookings(secondId, secondKey)])
+  assert.deepEqual([left.status, right.status].sort(), [201, 409])
+  const wonLeft = left.status === 201
+  const order = await (wonLeft ? left : right).json()
+  const bookedId = wonLeft ? packageId : secondId
+  const bookedKey = wonLeft ? firstKey : secondKey
+  assert.equal((await (await bookings(bookedId, bookedKey)).json()).id, order.id)
+  assert.equal((await save(path + bookedId, { ...data, price: 170000, taxClassification: 'Updated fixture' })).status, 200)
+  const original = await (await api(request('/orders/' + order.id))).json()
+  assert.equal(original.lines[0].unitPrice, 150000)
+  assert.equal(original.feast.taxClassification, 'Test classification')
+  assert.equal(original.feast.fulfilAt, '2027-12-26T07:00:00.000Z')
+  assert.equal((await save('/staff/owner/orders/' + order.id, { action: 'cancel-feast' })).status, 200)
+  assert.equal((await bookings(bookedId, crypto.randomUUID())).status, 409)
+  assert.equal((await bookings(bookedId, crypto.randomUUID(), 2, 170000)).status, 201)
+  const next = await (await api(request('/staff/owner', 'GET'), admin)).json()
+  const pending = next.orders.find((item: { cancelledAt?: string }) => !item.cancelledAt)
+  assert.equal((await save('/staff/owner/orders/' + pending.id, { action: 'cancel-feast' })).status, 200)
+  now = '2027-12-24T18:30:00.000Z'
+  assert.equal((await bookings(bookedId, crypto.randomUUID(), 2, 170000)).status, 409)
+})
+
+test('preview cannot reserve festive capacity before the manual integration is enabled', async () => {
+  const api = createApplication(memoryStore(), { manualOrders: true })
+  const result = await api(request('/festive/preorders', 'POST', {
+    packageId: crypto.randomUUID(), slotId: crypto.randomUUID(), version: 1, quantity: 1, expectedTotal: 1,
+  }))
+  assert.equal(result.status, 503)
 })

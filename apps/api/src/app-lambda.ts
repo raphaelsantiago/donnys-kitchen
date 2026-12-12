@@ -1,7 +1,10 @@
 import { createApplication } from './application.js'
 import { dynamoStore } from './store.js'
 
-const api = createApplication(dynamoStore(process.env.TABLE_NAME!), { manualOrders: process.env.ORDER_MODE === 'manual' })
+const api = createApplication(dynamoStore(process.env.TABLE_NAME!), {
+  manualOrders: process.env.ORDER_MODE === 'manual',
+  festivePreorders: process.env.FESTIVE_PREORDERS === 'enabled',
+})
 type Event = {
   rawPath: string
   rawQueryString?: string

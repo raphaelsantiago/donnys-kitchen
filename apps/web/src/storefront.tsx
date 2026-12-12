@@ -4,6 +4,8 @@ import { categories, money, priceOrder, statuses } from '@donnys/domain'
 import type { Enquiry, Fulfilment, Order } from '@donnys/domain'
 import type { PublicOptions, Quote, RestaurantContact } from '@donnys/domain/commerce'
 import { api, awsApplication } from './api.js'
+import { indiaTime } from '@donnys/domain/festive'
+import { FestiveOffers } from './festive.js'
 import { MenuPhoto } from './menu-photo.js'
 import type { Demo } from './api.js'
 
@@ -175,6 +177,13 @@ export function Storefront({ data, options, refresh }: Props) {
     window.scrollTo(0, 0)
   }
 
+  function showFestiveOrder(order: Order) {
+    setReceipt(order)
+    sessionStorage.setItem('donnys-order', order.id)
+    setTrackingId(order.id)
+    go('Track order')
+  }
+
   function changeQuantity(id: string, delta: number) {
     requestKey.current = undefined
     setCart(previous => {
@@ -226,7 +235,10 @@ export function Storefront({ data, options, refresh }: Props) {
       <button className="secondary" onClick={() => go('Bag')}>Bag · {count}</button>
     </header>
 
-    {(page === 'Home' || page === 'Menu' || page === 'Festive') && <main>
+    {page === 'Festive' && awsApplication && <main className="wrap stack">
+      <h1>Festive pre-orders</h1><FestiveOffers zones={options?.zones ?? []} onOrder={showFestiveOrder} />
+    </main>}
+    {(page === 'Home' || page === 'Menu' || (page === 'Festive' && !awsApplication)) && <main>
       {page === 'Home' && <section className="hero">
         <div className="hero-copy">
           <h1>Every occasion deserves good food.</h1>
@@ -310,8 +322,9 @@ export function Storefront({ data, options, refresh }: Props) {
       </form>}
       {!tracked ? <p>Your order will appear here after checkout or when you enter its reference.</p> : <article className="card stack">
         <h2 className="reference">Order {tracked.payment === 'Simulated' ? tracked.id.slice(0, 11) : tracked.id}</h2>
-        <p>{tracked.fulfilment} · {tracked.payment === 'Simulated' ? 'Simulated payment' : tracked.payment}</p>
-        {tracked.payment === 'Awaiting UPI' ? (contact && <RestaurantDetails contact={contact} order={tracked} />) : <ol className="stages">{statuses.map(status => <li key={status} aria-current={tracked.status === status ? 'step' : undefined}>{status}</li>)}</ol>}
+        <p>{tracked.fulfilment} · {tracked.cancelledAt ? 'Cancelled' : tracked.payment === 'Simulated' ? 'Simulated payment' : tracked.payment}</p>
+        {tracked.feast && <p>Fulfilment · {indiaTime(tracked.feast.fulfilAt)}</p>}
+        {tracked.cancelledAt ? <p>This reservation has been cancelled.</p> : tracked.payment === 'Awaiting UPI' ? (contact && <RestaurantDetails contact={contact} order={tracked} />) : <ol className="stages">{statuses.map(status => <li key={status} aria-current={tracked.status === status ? 'step' : undefined}>{status}</li>)}</ol>}
         {tracked.lines.map(line => <div className="row" key={line.itemId}><span>{line.name} × {line.quantity}</span>
           <span>{money(line.quantity * line.unitPrice)}</span></div>)}
         {tracked.delivery && <div className="row"><span>{tracked.delivery.name} delivery</span><span>{money(tracked.delivery.fee)}</span></div>}

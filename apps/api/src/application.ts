@@ -4,6 +4,8 @@ import { canUseStaffView, staffRole } from '@donnys/domain/access'
 import { acceptQuote, audit, changeCommerce, getQuote, ownerCommerce, publicOptions, restaurantContact } from './commerce.js'
 import type { DeliveryZone } from '@donnys/domain/commerce'
 import { catalogue, menuPhoto, saveMenuItem } from './menu-management.js'
+import type { FeastPackage, FulfilmentSlot } from '@donnys/domain/festive'
+import { festiveOffers, releaseFeast, reserveFeast, saveFestive } from './festive.js'
 import type { Store } from './store.js'
 
 type Claims = Record<string, unknown>
@@ -13,7 +15,7 @@ const json = (value: unknown, status = 200) => Response.json(value, {
 })
 const problem = (message: string, status: number) => json({ error: message }, status)
 
-export function createApplication(store: Store, { manualOrders = false } = {}) {
+export function createApplication(store: Store, { manualOrders = false, festivePreorders = false, clock = () => new Date().toISOString() } = {}) {
   return async (request: Request, claims?: Claims): Promise<Response> => {
     const path = new URL(request.url).pathname
     const { method } = request
@@ -28,6 +30,14 @@ export function createApplication(store: Store, { manualOrders = false } = {}) {
     }
 
     if (method === 'GET') {
+      if (path === '/api/festive') return json({
+        offers: await festiveOffers(store, clock()),
+        bookingEnabled: manualOrders && festivePreorders && !!(await restaurantContact(store))?.acceptOrders,
+      })
+      if (path === '/api/staff/owner/festive') {
+        const [packages, slots] = await Promise.all([store.list<FeastPackage>('feast'), store.list<FulfilmentSlot>('feast-slot')])
+        return json({ packages, slots, bookingEnabled: manualOrders && festivePreorders })
+      }
       if (path === '/api/health') return json({ status: 'ok' })
       if (path === '/api/options') return json(await publicOptions(store, manualOrders))
       if (path.startsWith('/api/quotes/')) {
@@ -54,8 +64,8 @@ export function createApplication(store: Store, { manualOrders = false } = {}) {
       }
       if (path === '/api/staff/kitchen') {
         const orders = await store.list<Order>('order')
-        return json({ orders: newest(orders.filter(order => manualOrders ? order.payment === 'UPI confirmed' : order.payment !== 'Awaiting UPI')).map(({ id, fulfilment, status, lines }) => ({
-          id, fulfilment, status, lines: lines.map(({ itemId, name, quantity }) => ({ itemId, name, quantity })),
+        return json({ orders: newest(orders.filter(order => !order.cancelledAt && (manualOrders ? order.payment === 'UPI confirmed' : order.payment !== 'Awaiting UPI'))).map(({ id, fulfilment, status, lines, feast }) => ({
+          id, fulfilment, status, feast, lines: lines.map(({ itemId, name, quantity }) => ({ itemId, name, quantity })),
         })) })
       }
       const id = path.slice('/api/orders/'.length)
@@ -77,6 +87,17 @@ export function createApplication(store: Store, { manualOrders = false } = {}) {
       data = input as Record<string, unknown>
     } catch {
       return problem('Send a JSON object.', 400)
+    }
+
+    if (method === 'POST' && path === '/api/festive/preorders') {
+      const outcome = await reserveFeast(store, request.headers.get('idempotency-key'), data, clock(), manualOrders && festivePreorders)
+      return json(outcome.value, outcome.status)
+    }
+    if (method === 'PATCH' && path.startsWith('/api/staff/owner/festive/')) {
+      const [resource, id, extra] = path.slice('/api/staff/owner/festive/'.length).split('/')
+      if (!resource || !id || extra !== undefined) return problem('Festive record not found.', 404)
+      const outcome = await saveFestive(store, actor, resource, id, data, clock())
+      return json(outcome.value, outcome.status)
     }
 
     if (method === 'POST' && path.startsWith('/api/quotes/')) {
@@ -161,11 +182,17 @@ export function createApplication(store: Store, { manualOrders = false } = {}) {
       const current = await store.get<Order>(key)
       if (!current) return problem('Order not found.', 404)
       const order = current.value
+      if (data.action === 'cancel-feast') {
+        const outcome = await releaseFeast(store, order, current.revision, actor, clock())
+        return json(outcome.value, outcome.status)
+      }
+      if (order.cancelledAt) return problem('This order was cancelled.', 409)
       let updated: Order
       let action: string
       if (data.action === 'confirm-upi') {
         if (order.payment === 'UPI confirmed') return json(order)
         if (order.payment !== 'Awaiting UPI') return problem('This order has no outstanding UPI payment.', 409)
+        if (order.feast && order.feast.fulfilAt <= clock()) return problem('The festive fulfilment slot has passed. Cancel the unpaid booking and contact the customer.', 409)
         if (order.deliveryFeePending) return problem('Set the delivery fee before confirming payment.', 409)
         if (data.amount !== order.total) return problem('Confirm the exact amount received before releasing this order.', 400)
         updated = { ...order, payment: 'UPI confirmed' }
@@ -202,6 +229,7 @@ export function createApplication(store: Store, { manualOrders = false } = {}) {
       const key = { kind: 'order', id }
       const current = await store.get<Order>(key)
       if (!current) return problem('Order not found.', 404)
+      if (current.value.cancelledAt) return problem('This order was cancelled.', 409)
       if (manualOrders && current.value.payment === 'Simulated') return problem('Sample orders are closed for the production kitchen.', 409)
       if (current.value.payment === 'Awaiting UPI') return problem('The restaurant must confirm UPI payment before preparation.', 409)
       const status = nextStatus(current.value.status)

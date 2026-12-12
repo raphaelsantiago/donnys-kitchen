@@ -7,6 +7,7 @@ import { api } from './api.js'
 import type { Demo } from './api.js'
 import { Kitchen, Owner } from './operations.js'
 import { finishSignIn, readStaffRole, signIn, signOut } from './staff-auth.js'
+import { FestiveSop, KitchenSop } from './sop.js'
 import { Storefront } from './storefront.js'
 
 const paths = { Customer: '/', Owner: '/admin', Kitchen: '/kitchen' }
@@ -27,6 +28,9 @@ export function LiveApp() {
   const [queue, setQueue] = useState<KitchenOrder[]>()
   const [error, setError] = useState('')
   const [authError, setAuthError] = useState('')
+  const guide = new URLSearchParams(window.location.search).get('guide')
+  const ownerGuide = view === 'Owner' && guide === 'festive'
+  const kitchenGuide = view === 'Kitchen' && guide === '1'
 
   useEffect(() => {
     let current = true
@@ -52,8 +56,8 @@ export function LiveApp() {
         setCatalogue(items)
         setOptions(publicOptions)
       }
-      if (view === 'Owner' && canUseStaffView(role, view)) setOwner(await api<Demo>('/staff/owner'))
-      if (view === 'Kitchen' && canUseStaffView(role, view)) {
+      if (view === 'Owner' && !ownerGuide && canUseStaffView(role, view)) setOwner(await api<Demo>('/staff/owner'))
+      if (view === 'Kitchen' && !kitchenGuide && canUseStaffView(role, view)) {
         setQueue((await api<{ orders: KitchenOrder[] }>('/staff/kitchen')).orders)
       }
     } catch (failure) {
@@ -68,12 +72,12 @@ export function LiveApp() {
         }
       }
     }
-  }, [role, view])
+  }, [role, view, ownerGuide, kitchenGuide])
   useEffect(() => { void refresh() }, [refresh])
 
   function login() {
     setAuthError('')
-    void signIn(view === 'Customer' ? '/kitchen' : paths[view]).catch(failure => setAuthError((failure as Error).message))
+    void signIn(view === 'Customer' ? '/kitchen' : paths[view] + window.location.search).catch(failure => setAuthError((failure as Error).message))
   }
 
   return <>
@@ -83,7 +87,7 @@ export function LiveApp() {
       <nav aria-label="Donny’s Kitchen views">
         {(Object.keys(paths) as View[]).filter(item => item === 'Customer' || canUseStaffView(role, item)).map(item =>
           <a key={item} href={paths[item]} aria-current={view === item ? 'page' : undefined} onClick={event => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || (guide && view === item)) return
             event.preventDefault()
             if (view !== item) window.history.pushState(null, '', paths[item])
             setView(item)
@@ -109,7 +113,11 @@ export function LiveApp() {
     {view !== 'Customer' && authReady && role && !canUseStaffView(role, view) && <main className="wrap narrow stack">
       <h1>Access denied</h1><p>Only administrators can open Owner View.</p><a href="/kitchen">Open Kitchen View</a>
     </main>}
-    {view === 'Owner' && role === 'admin' && (owner ? <Owner data={owner} refresh={refresh} /> : !error && <p className="wrap">Loading Owner View…</p>)}
-    {view === 'Kitchen' && canUseStaffView(role, 'Kitchen') && (queue ? <Kitchen orders={queue} refresh={refresh} /> : !error && <p className="wrap">Loading Kitchen View…</p>)}
+    {view === 'Owner' && role === 'admin' && (ownerGuide
+      ? <main className="wrap narrow stack"><h1>Owner guides</h1><FestiveSop /><a href="/admin">Back to Owner View</a></main>
+      : owner ? <Owner data={owner} refresh={refresh} /> : !error && <p className="wrap">Loading Owner View…</p>)}
+    {view === 'Kitchen' && canUseStaffView(role, 'Kitchen') && (kitchenGuide
+      ? <main className="wrap narrow stack"><h1>Staff guides</h1><KitchenSop /></main>
+      : queue ? <Kitchen orders={queue} refresh={refresh} /> : !error && <p className="wrap">Loading Kitchen View…</p>)}
   </>
 }

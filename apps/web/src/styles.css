@@ -129,3 +129,6 @@ footer a { color: inherit; }
   color: var(--ink);
   resize: vertical;
 }
+
+.feast-fields { display: grid; gap: .55rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); }
+.kitchen a { color: #e7cea2; }

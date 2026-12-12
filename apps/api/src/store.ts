@@ -4,7 +4,7 @@ import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 
 export type RecordKey = { kind: string; id: string }
 type Entry = RecordKey & { value: unknown; revision: number; expiresAt?: number }
-export type Write = RecordKey & { value: unknown; revision?: number; expiresAt?: number }
+export type Write = RecordKey & { value: unknown; revision?: number; expiresAt?: number; checkOnly?: boolean }
 
 export interface Store {
   get<T>(key: RecordKey): Promise<{ value: T; revision: number } | undefined>
@@ -36,7 +36,13 @@ export function dynamoStore(table: string): Store {
       return values
     },
     async write(entries) {
-      const TransactItems: TransactWriteCommandInput['TransactItems'] = entries.map(entry => ({
+      const TransactItems: TransactWriteCommandInput['TransactItems'] = entries.map(({ checkOnly, ...entry }) => checkOnly ? ({
+        ConditionCheck: {
+          TableName: table, Key: { kind: entry.kind, id: entry.id },
+          ConditionExpression: 'revision = :revision',
+          ExpressionAttributeValues: { ':revision': entry.revision },
+        },
+      }) : ({
         Put: {
           TableName: table,
           Item: { ...entry, revision: (entry.revision ?? 0) + 1 },

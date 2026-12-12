@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./access": "./src/access.ts",
-    "./commerce": "./src/commerce.ts"
+    "./commerce": "./src/commerce.ts",
+    "./festive": "./src/festive.ts"
   }
 }

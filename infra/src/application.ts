@@ -37,6 +37,9 @@ export class ApplicationStack extends Stack {
     const orderMode = new CfnParameter(this, 'OrderMode', {
       type: 'String', default: 'preview', allowedValues: ['preview', 'manual'],
     })
+    const festivePreorders = new CfnParameter(this, 'FestivePreorders', {
+      type: 'String', default: 'disabled', allowedValues: ['disabled', 'enabled'],
+    })
     const store = new Table(this, 'ApplicationData', {
       partitionKey: { name: 'kind', type: AttributeType.STRING },
       sortKey: { name: 'id', type: AttributeType.STRING },
@@ -84,7 +87,7 @@ export class ApplicationStack extends Stack {
       handler: 'handler',
       runtime: Runtime.NODEJS_22_X,
       timeout: Duration.seconds(10),
-      environment: { TABLE_NAME: store.tableName, ORDER_MODE: orderMode.valueAsString },
+      environment: { TABLE_NAME: store.tableName, ORDER_MODE: orderMode.valueAsString, FESTIVE_PREORDERS: festivePreorders.valueAsString },
       logGroup: apiLogs,
       bundling: { externalModules: [] },
     })
@@ -96,6 +99,7 @@ export class ApplicationStack extends Stack {
     const publicRoutes = [
       [HttpMethod.GET, '/api/health'], [HttpMethod.GET, '/api/menu'],
       [HttpMethod.GET, '/api/menu-images/{id}/{version}'],
+      [HttpMethod.GET, '/api/festive'], [HttpMethod.POST, '/api/festive/preorders'],
       [HttpMethod.POST, '/api/orders'], [HttpMethod.GET, '/api/orders/{id}'],
       [HttpMethod.POST, '/api/enquiries'], [HttpMethod.GET, '/api/options'],
       [HttpMethod.GET, '/api/quotes/{id}'], [HttpMethod.POST, '/api/quotes/{id}'],
@@ -104,6 +108,8 @@ export class ApplicationStack extends Stack {
       [HttpMethod.GET, '/api/staff/session'], [HttpMethod.GET, '/api/staff/owner'],
       [HttpMethod.GET, '/api/staff/kitchen'], [HttpMethod.PATCH, '/api/staff/owner/menu/{id}'],
       [HttpMethod.POST, '/api/staff/owner/menu'],
+      [HttpMethod.GET, '/api/staff/owner/festive'],
+      [HttpMethod.PATCH, '/api/staff/owner/festive/{resource}/{id}'],
       [HttpMethod.PATCH, '/api/staff/kitchen/orders/{id}'],
       [HttpMethod.PATCH, '/api/staff/owner/orders/{id}'],
       [HttpMethod.PATCH, '/api/staff/owner/commerce/{kind}/{id}'],

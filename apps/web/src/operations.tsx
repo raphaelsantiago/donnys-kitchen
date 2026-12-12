@@ -2,6 +2,8 @@ import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { categories, money, nextStatus, statuses } from '@donnys/domain'
 import type { KitchenOrder, MenuItem, Order } from '@donnys/domain'
+import { indiaTime } from '@donnys/domain/festive'
+import { OwnerFestive } from './festive.js'
 import { api, awsApplication } from './api.js'
 import { CommercePanel, QuoteEditor } from './commerce.js'
 import { MenuPhoto, prepareMenuPhoto } from './menu-photo.js'
@@ -9,7 +11,7 @@ import type { Demo } from './api.js'
 
 type Props = { data: Demo; refresh: () => Promise<void> }
 const tabs = ['Overview', 'Menu', 'Orders', 'Enquiries'] as const
-const commerceTabs = ['Delivery', 'Campaigns', 'Billing', 'Finance', 'Audit', 'Contact'] as const
+const commerceTabs = ['Delivery', 'Campaigns', 'Billing', 'Finance', 'Audit', 'Contact', 'Festive packages'] as const
 type Tab = typeof tabs[number] | typeof commerceTabs[number]
 
 function MenuEditor({ item, refresh, onDone }: {
@@ -109,6 +111,15 @@ function OwnerOrderAction({ order, refresh }: { order: Order; refresh: Props['re
   const [busy, setBusy] = useState(false)
   const paymentPending = order.payment === 'Awaiting UPI'
   const canAssignPorter = order.payment === 'UPI confirmed' && order.fulfilment === 'Delivery'
+  async function cancelFestive() {
+    if (!window.confirm('Cancel this unpaid festive reservation and release its capacity?')) return
+    setBusy(true)
+    setMessage('')
+    try {
+      await api('/staff/owner/orders/' + order.id, { method: 'PATCH', body: JSON.stringify({ action: 'cancel-feast' }) })
+      await refresh()
+    } catch (failure) { setMessage((failure as Error).message) } finally { setBusy(false) }
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy) return
@@ -129,7 +140,9 @@ function OwnerOrderAction({ order, refresh }: { order: Order; refresh: Props['re
       setBusy(false)
     }
   }
+  if (order.cancelledAt) return null
   return <div className="stack">
+    {order.feast && paymentPending && <button className="secondary" disabled={busy} onClick={() => void cancelFestive()}>Cancel unpaid reservation</button>}
     {!paymentPending && <AdvanceOrder order={order} refresh={refresh} />}
     {(paymentPending || canAssignPorter) && <form className="stack" onSubmit={submit}>
       {order.deliveryFeePending ? <label>Agreed delivery fee (INR)
@@ -138,8 +151,8 @@ function OwnerOrderAction({ order, refresh }: { order: Order; refresh: Props['re
         ? <label>Amount received (INR)<input name="amount" type="number" min="0.01" step="0.01" required /></label>
         : <label>Porter tracking URL<input name="porter" type="url" placeholder="https://…" defaultValue={order.porterTrackingUrl} maxLength={2048} required /></label>}
       <button disabled={busy}>{order.deliveryFeePending ? 'Save delivery fee' : paymentPending ? 'Confirm received UPI' : 'Save tracking link'}</button>
-      {message && <p role="status">{message}</p>}
     </form>}
+    {message && <p role="status">{message}</p>}
   </div>
 }
 
@@ -147,7 +160,7 @@ export function Owner({ data, refresh }: Props) {
   const [addingMenu, setAddingMenu] = useState(false)
   const [tab, setTab] = useState<Tab>('Overview')
   const visibleTabs = data.commerce ? [...tabs, ...commerceTabs] : tabs
-  const active = data.orders.filter(order => order.status !== 'Completed' || order.payment === 'Awaiting UPI').length
+  const active = data.orders.filter(order => !order.cancelledAt && (order.status !== 'Completed' || order.payment === 'Awaiting UPI')).length
   return <div className="owner">
     <nav aria-label="Owner workspace" className="sidebar">
       {visibleTabs.map(name => <button key={name} className={name === tab ? '' : 'secondary'} aria-pressed={name === tab}
@@ -169,8 +182,8 @@ export function Owner({ data, refresh }: Props) {
       {tab === 'Orders' && <div className="table-wrap card"><table>
         <thead><tr><th>Order</th><th>Fulfilment</th><th>Total</th><th>Payment</th><th>Status</th><th>Next action</th></tr></thead>
         <tbody>{data.orders.map(order => <tr key={order.id}>
-          <th scope="row">{order.payment === 'Simulated' ? order.id.slice(0, 11) : order.id}</th><td>{order.fulfilment}</td><td>{money(order.total)}</td>
-          <td>{order.payment}</td><td>{order.payment === 'Awaiting UPI' ? 'Awaiting payment' : order.status}</td><td><OwnerOrderAction order={order} refresh={refresh} /></td>
+          <th scope="row">{order.payment === 'Simulated' ? order.id.slice(0, 11) : order.id}</th><td>{order.fulfilment}{order.feast && <p>{indiaTime(order.feast.fulfilAt)}</p>}</td><td>{money(order.total)}</td>
+          <td>{order.payment}</td><td>{order.cancelledAt ? 'Cancelled' : order.payment === 'Awaiting UPI' ? 'Awaiting payment' : order.status}</td><td><OwnerOrderAction order={order} refresh={refresh} /></td>
         </tr>)}</tbody>
       </table></div>}
       {tab === 'Enquiries' && <div className="grid">{data.enquiries.length ? data.enquiries.map(enquiry =>
@@ -179,17 +192,45 @@ export function Owner({ data, refresh }: Props) {
           : <article className="card stack" key={enquiry.id}><span className="tag">{enquiry.kind}</span>
           <h3>{enquiry.occasion}</h3><p>{enquiry.guests} {enquiry.kind === 'Catering' ? 'guests' : 'meals'} · {enquiry.date}</p>
         </article>) : <p>No demo enquiries yet.</p>}</div>}
+      {tab === 'Festive packages' && data.commerce && <OwnerFestive campaigns={data.commerce.campaigns} />}
       {data.commerce && <CommercePanel tab={tab} commerce={data.commerce} orders={data.orders} enquiries={data.enquiries} refresh={refresh} />}
     </main>
   </div>
 }
 
 export function Kitchen({ orders, refresh }: { orders: KitchenOrder[]; refresh: Props['refresh'] }) {
+  const [day, setDay] = useState('')
+  const indiaDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit',
+  })
+  const scheduled = orders.filter(order => order.feast && order.status !== 'Completed')
+    .sort((a, b) => a.feast!.fulfilAt.localeCompare(b.feast!.fulfilAt))
+  const schedule = scheduled.filter(order => !day || indiaDate.format(new Date(order.feast!.fulfilAt)) === day)
   return <main className="kitchen">
     <div className="wrap stack">
-      <div className="row section-head"><h1>Kitchen display</h1><button onClick={() => void refresh()}>Refresh queue</button></div>
+      <div className="row section-head"><h1>Kitchen display</h1><div className="actions">
+        {awsApplication && <a href="/kitchen?guide=1">Kitchen View SOP</a>}
+        <button onClick={() => void refresh()}>Refresh queue</button>
+      </div></div>
+      {awsApplication && <section className="stack">
+        <div className="row"><h2>Scheduled orders</h2>
+          <label>Fulfilment date (IST)<input type="date" value={day} onChange={event => setDay(event.target.value)} /></label>
+        </div>
+        <div className="grid">{schedule.map(order => {
+          const feast = order.feast!
+          return <article className="card stack" key={order.id}>
+            <h3>{indiaTime(feast.fulfilAt)} · {order.fulfilment}</h3>
+            <p>{order.id} · {order.status}</p>
+            <p>{order.lines[0].quantity} × {order.lines[0].name} · {feast.servings} servings per package</p>
+            <ul>{feast.components.map((component, index) => <li key={index}>{component.quantity} {component.name} per package</li>)}</ul>
+            <p>{feast.dietary}</p><p>Allergens · {feast.allergens}</p>
+            <AdvanceOrder order={order} refresh={refresh} />
+          </article>
+        })}</div>
+        {!schedule.length && <p>No active festive orders {day ? 'on this date.' : 'scheduled.'}</p>}
+      </section>}
       <div className="grid">{statuses.slice(0, -1).map(status => {
-        const queue = orders.filter(order => order.status === status)
+        const queue = orders.filter(order => !order.feast && order.status === status)
         return <section key={status} className="stack"><h2>{status} · {queue.length}</h2>
           {queue.length ? queue.map(order => <article key={order.id} className="card stack">
             <h3>{order.id.slice(0, 11)} · {order.fulfilment}</h3>

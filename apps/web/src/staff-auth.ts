@@ -78,7 +78,7 @@ async function completeRedirect() {
   const token = await response.json()
   if (typeof token.access_token !== 'string' || typeof token.expires_in !== 'number') throw new Error('Staff sign-in could not be completed.')
   sessionStorage.setItem(sessionKey, JSON.stringify({ accessToken: token.access_token, expiresAt: Date.now() + token.expires_in * 1000 }))
-  const destination = ['/admin', '/kitchen'].includes(attempt.destination) ? attempt.destination : '/kitchen'
+  const destination = ['/admin', '/kitchen', '/admin?guide=festive', '/kitchen?guide=1'].includes(attempt.destination) ? attempt.destination : '/kitchen'
   window.history.replaceState(null, '', destination)
 }
 

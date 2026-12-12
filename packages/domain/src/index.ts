@@ -1,3 +1,5 @@
+import type { FeastReservation } from './festive.js'
+
 export const categories = ['Vegetarian', 'Non-veg', 'Party', 'Festive', 'Corporate'] as const
 export type Category = typeof categories[number]
 export type MenuItem = {
@@ -33,11 +35,13 @@ export type Order = {
   delivery?: { zoneId: string; name: string; fee: number }
   status: Status
   payment: 'Simulated' | 'Awaiting UPI' | 'UPI confirmed'
+  feast?: FeastReservation
+  cancelledAt?: string
   porterTrackingUrl?: string
   deliveryFeePending?: boolean
   createdAt?: string
 }
-export type KitchenOrder = Pick<Order, 'id' | 'fulfilment' | 'status'> & { lines: Pick<Line, 'itemId' | 'name' | 'quantity'>[] }
+export type KitchenOrder = Pick<Order, 'id' | 'fulfilment' | 'status' | 'feast'> & { lines: Pick<Line, 'itemId' | 'name' | 'quantity'>[] }
 export type Enquiry = { id: string; kind: 'Catering' | 'Corporate'; occasion: string; guests: number; date: string; createdAt?: string }
 export const money = (paise: number) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(paise / 100)
 export const nextStatus = (status: Status): Status | undefined => statuses[statuses.indexOf(status) + 1]
