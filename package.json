@@ -1,0 +1,28 @@
+{
+  "name": "donnys-kitchen",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "infra"
+  ],
+  "scripts": {
+    "dev": "vite --config apps/web/vite.config.ts",
+    "dev:api": "node --import tsx apps/api/src/local.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test packages/domain/src/*.test.ts apps/api/src/*.test.ts infra/src/*.test.ts",
+    "build": "vite build --config apps/web/vite.config.ts",
+    "synth": "node --import tsx infra/src/app.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.0",
+    "typescript": "~5.9.0",
+    "vite": "^6.4.0"
+  }
+}
